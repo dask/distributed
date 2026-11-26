@@ -169,6 +169,23 @@ async def test_server_raises_on_blocked_handlers():
         await comm.close()
 
 
+@gen_test()
+async def test_server_rejects_unknown_awaitable():
+    class UnknownAwaitable:
+        def __await__(self):
+            yield from ()
+
+    async with Server({"foo": UnknownAwaitable}) as server:
+        await server.listen(0)
+        comm = await connect(server.address)
+        await comm.write({"op": "foo"})
+        msg = await comm.read()
+        _, exception, _ = clean_exception(msg["exception"])
+        assert isinstance(exception, RuntimeError)
+        assert "unknown awaitable" in str(exception)
+        await comm.close()
+
+
 class MyServer(Server):
     default_port = 8756
 
