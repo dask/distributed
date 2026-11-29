@@ -5948,8 +5948,7 @@ class Scheduler(SchedulerState, ServerNode):
                 self.client_comms[client].send({"op": "stream-closed"})
             try:
                 if not self._is_finalizing():
-                    await self.client_comms[client].close()
-                    del self.client_comms[client]
+                    await self.client_comms.pop(client).close()
                     if self.status == Status.running:
                         logger.info("Close client connection: %s", client)
             except TypeError:  # comm becomes None during GC
