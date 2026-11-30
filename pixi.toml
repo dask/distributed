@@ -104,7 +104,8 @@ crick = "=0.0.5"
 cytoolz = "=0.11.2"
 gilknocker = "=0.4.1"
 h5py = "=3.7.0"
-ipykernel = "=6.5.0"
+ipython = "=8.0.0"  # see the comment on ipykernel below
+ipykernel = "=6.6.0"  # 6.5.0 pins ipython <8, which breaks capturing computation frames from IPython cells (test_computation_ignore_ipython_frames)
 ipywidgets = "=7.7.1"
 jupyter_events = "=0.1.0"
 keras = "=2.6.0"
@@ -153,7 +154,7 @@ keras = "*"
 # jupyterlab = "*"  # Temporarily in feature.optional-gil below
 netcdf4 = "*"
 numba = "*"
-paramiko = "*"
+paramiko = "=2.7.2"
 prometheus_client = "*"
 requests = "*"
 scikit-learn = "*"
