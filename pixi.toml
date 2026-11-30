@@ -55,7 +55,7 @@ python = "=3.10"
 click = "=8.1"
 cloudpickle = "=3.0.0"
 fsspec = "=2021.9.0"
-packaging = "=20.0"
+packaging = "=21.3"  # xarray (dask) requires >=21.3
 partd = "=1.4.0"
 pyyaml = "=5.4.1"
 toolz = "=0.12.0"
@@ -96,36 +96,37 @@ python-snappy = "=0.7.1"
 zstandard = "=0.16.0"
 
 # Other optional dependencies
-# FIXME must pin all of these
-asyncssh = "*"
+# NOTE: These must match the versions listed in ../dask/docs/source/install.rst
+# (shared dependencies) and in distributed/versions.py
+asyncssh = "=2.5.0"
 bokeh = "=3.1.0"
 crick = "=0.0.5"
 cytoolz = "=0.11.2"
 gilknocker = "=0.4.1"
 h5py = "=3.7.0"
-ipykernel = "*"
-ipywidgets = "*"
-jupyter_events = "*"
-keras = "*"
-jupyter-server-proxy = "*"
-jupyterlab = "*"
-netcdf4 = "*"
+ipykernel = "=6.5.0"
+ipywidgets = "=7.7.1"
+jupyter_events = "=0.1.0"
+keras = "=2.6.0"
+jupyter-server-proxy = "=4.0.0"
+jupyterlab = "=3.2.0"
+netcdf4 = "=1.6.0"
 numba = "=0.59.1"
-paramiko = "*"
-prometheus_client = "*"
-requests = "*"
+paramiko = "=2.7.2"
+prometheus_client = "=0.9.0"
+requests = "=2.26.0"
 scikit-learn = "=1.0.2"
 scipy = "=1.10.0"
 sparse = "=0.13.0"
-setproctitle = "*"
+setproctitle = "=1.2.2"
 # stacktrace = "*"  # FIXME long-forgotten dependency, must investigate
 
 [feature.mindeps-optional.target.linux-64.dependencies]
-memray = "=1.3.0"   # Not available on Windows
+memray = "=1.8.0"   # Not available on Windows
 uvloop = "=0.16.0"  # Not available on Windows
 
 [feature.mindeps-optional.target.osx-arm64.dependencies]
-memray = "=1.3.0"   # Not available on Windows
+memray = "=1.8.0"   # Not available on Windows
 uvloop = "=0.16.0"  # Not available on Windows
 
 [feature.optional.dependencies]

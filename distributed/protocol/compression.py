@@ -54,7 +54,7 @@ with suppress(ImportError):
     try:
         snappy.compress(memoryview(b""))
     except TypeError:
-        raise ImportError("Need snappy >= 0.5.3")
+        raise ImportError("Need snappy >= 0.7.1")
 
     compressions["snappy"] = Compression("snappy", snappy.compress, snappy.decompress)
     compressions["auto"] = compressions["snappy"]
@@ -63,8 +63,8 @@ with suppress(ImportError):
     import lz4
 
     # Required to use `lz4.block` APIs and Python Buffer Protocol support.
-    if parse_version(lz4.__version__) < parse_version("0.23.1"):
-        raise ImportError("Need lz4 >= 0.23.1")
+    if parse_version(lz4.__version__) < parse_version("4.3.2"):
+        raise ImportError("Need lz4 >= 4.3.2")
 
     import lz4.block
 
