@@ -13,7 +13,6 @@ from distributed.protocol.serialize import (
 
 @dask_serialize.register(keras.Model)
 def serialize_keras_model(model):
-    # The minimum supported version is pinned in pixi.toml
     if parse_version(keras.__version__) < parse_version("2.6.0"):
         raise ImportError(
             "Need Keras >= 2.6.0. Try python -m pip install keras --upgrade --no-deps"

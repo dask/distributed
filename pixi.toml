@@ -49,13 +49,12 @@ distributed = { path = "." }
 [tasks]
 host-info = "python continuous_integration/scripts/host_info.py"
 
-[feature.mindeps.dependencies]
+[feature.mindeps-non-optional.dependencies]
 python = "=3.10"
 # dask/dask dependenncies
 click = "=8.1"
 cloudpickle = "=3.0.0"
 fsspec = "=2021.9.0"
-packaging = "=21.3"  # xarray (dask) requires >=21.3
 partd = "=1.4.0"
 pyyaml = "=5.4.1"
 toolz = "=0.12.0"
@@ -74,11 +73,14 @@ pyparsing = "<3.3"  # Newer versions of pyparsing break with old versions of pac
 setuptools= "<71"  # Newer versions of setuptools break with packaging<24
                    # https://github.com/pypa/setuptools/issues/4496
 
+[feature.mindeps-packaging.dependencies]
+packaging = "=20.0"
+
 [feature.mindeps-array.dependencies]
-numpy = "=1.24.4"
+numpy = "=1.24.0"
 
 [feature.mindeps-dataframe.dependencies]
-numpy = "=1.24.4"
+numpy = "=1.24.1"  # Fixes pandas->numpy warnings
 pandas = "=2.0"
 pyarrow = "=16.0"
 
@@ -86,7 +88,9 @@ pyarrow = "=16.0"
 platforms = ["linux-64", "osx-arm64", "win-64"]
 
 [feature.mindeps-optional.dependencies]
-numpy = "=1.24.4"
+packaging = "=21.3"  # Required by xarray
+
+numpy = "=1.24.1"  # Fixes pandas->numpy warnings
 pandas = "=2.0"
 pyarrow = "=16.0"
 
@@ -325,10 +329,10 @@ description = "Upload to anaconda.org. Requires ANACONDA_API_TOKEN env variable 
 
 [environments]
 default = ["cpu", "py315", "optional", "optional-gil", "test"]  # Same as py315
-mindeps-non-optional = ["cpu", "mindeps", "test"]
-mindeps-array = ["cpu", "mindeps", "mindeps-array", "test"]
-mindeps-dataframe = ["cpu", "mindeps", "mindeps-dataframe", "test"]
-mindeps-optional = ["cpu", "mindeps", "mindeps-optional", "test"]
+mindeps-non-optional = ["cpu", "mindeps-non-optional", "mindeps-packaging", "test"]
+mindeps-array = ["cpu", "mindeps-non-optional", "mindeps-packaging", "mindeps-array", "test"]
+mindeps-dataframe = ["cpu", "mindeps-non-optional", "mindeps-packaging", "mindeps-dataframe", "test"]
+mindeps-optional = ["cpu", "mindeps-non-optional", "mindeps-optional", "test"]
 py310 = ["cpu", "py310", "optional", "optional-gil", "optional-problematic", "test"]
 py311 = ["cpu", "py311", "optional", "optional-gil", "optional-problematic", "test"]
 py312 = ["cpu", "py312", "optional", "optional-gil", "optional-problematic", "test"]
