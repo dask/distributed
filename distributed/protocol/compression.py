@@ -85,8 +85,8 @@ with suppress(ImportError):
     import zstandard
 
     # Required for Python Buffer Protocol support.
-    if parse_version(zstandard.__version__) < parse_version("0.9.0"):
-        raise ImportError("Need zstandard >= 0.9.0")
+    if parse_version(zstandard.__version__) < parse_version("0.16.0"):
+        raise ImportError("Need zstandard >= 0.16.0")
 
     def zstd_compress(data):
         zstd_compressor = zstandard.ZstdCompressor(
