@@ -7,13 +7,16 @@ from bokeh.models import Tool
 from bokeh.resources import CDN
 from bokeh.util.compiler import JavaScript
 
-try:
-    from bokeh.embed import file_html
-except ImportError:  # Bokeh 4
+from distributed.dashboard.utils import BOKEH_GE_400
+
+if BOKEH_GE_400:
     from bokeh.embed import embed
 
     def file_html(model, resources, title):
         return embed(model).page(resources=resources, title=title)
+
+else:
+    from bokeh.embed import file_html  # type: ignore[no-redef]
 
 
 fn = __file__

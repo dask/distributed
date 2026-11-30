@@ -15,8 +15,21 @@ except ImportError:
     np = None  # type: ignore
 
 BOKEH_VERSION = Version(bokeh.__version__)
+BOKEH_GE_400 = BOKEH_VERSION >= Version("4.0.0.dev0")
 
 PROFILING = False
+
+_TABS_STYLESHEETS_KWARGS = (
+    {
+        # Bokeh 4 sizes tab panels to their content, which collapses plots that
+        # use sizing_mode="stretch_both" to their minimum size.
+        "stylesheets": [
+            ".bk-panel, .bk-panel > .bk-Figure { width: 100% !important; height: 100% !important; }"
+        ]
+    }
+    if BOKEH_GE_400
+    else {}
+)
 
 _DATATABLE_STYLESHEETS_KWARGS = {
     "stylesheets": [

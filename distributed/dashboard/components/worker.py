@@ -345,7 +345,7 @@ class Counters(DashboardComponent):
         fig.yaxis.visible = False
         fig.ygrid.visible = False
         if name.endswith(("bandwidth", "bytes")):
-            fig.xaxis[0].formatter = NumeralTickFormatter(format="0.0b")
+            fig.xaxis.formatter = NumeralTickFormatter(format="0.0b")
 
         for i in range(n):
             alpha = 0.3 + 0.3 * (n - i) / n

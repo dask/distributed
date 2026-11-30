@@ -8,7 +8,7 @@ from collections import OrderedDict, defaultdict
 from collections.abc import Iterable
 from datetime import datetime
 from numbers import Number
-from typing import Any, TypeVar
+from typing import Any, Literal, TypeVar
 
 import numpy as np
 from bokeh.core.properties import value, without_property_validation
@@ -34,6 +34,7 @@ from bokeh.models import (
     NumeralTickFormatter,
     OpenURL,
     PanTool,
+    Plot,
     Range1d,
     ResetTool,
     Select,
@@ -44,17 +45,6 @@ from bokeh.models import (
     VeeHead,
     WheelZoomTool,
 )
-
-try:
-    from bokeh.models import Arrow
-except ImportError:  # Bokeh 4 replaced the Arrow annotation with a glyph method
-    Arrow = None
-
-try:
-    from bokeh.models import CDSView
-except ImportError:  # Bokeh 4 renamed CDSView to IndexedSubset
-    from bokeh.models import IndexedSubset as CDSView
-
 from bokeh.models.widgets import DataTable, TableColumn
 from bokeh.models.widgets.markups import Div
 from bokeh.palettes import Viridis11
@@ -87,6 +77,8 @@ from distributed.dashboard.components.shared import (
 )
 from distributed.dashboard.utils import (
     _DATATABLE_STYLESHEETS_KWARGS,
+    _TABS_STYLESHEETS_KWARGS,
+    BOKEH_GE_400,
     BOKEH_VERSION,
     PROFILING,
     transpose,
@@ -102,6 +94,12 @@ from distributed.metrics import time
 from distributed.scheduler import Scheduler
 from distributed.spans import SpansSchedulerExtension
 from distributed.utils import Log, log_errors, url_escape
+
+if BOKEH_GE_400:
+    Arrow = None  # Bokeh 4 replaced the Arrow annotation with a glyph method
+    from bokeh.models import IndexedSubset as CDSView
+else:
+    from bokeh.models import Arrow, CDSView  # type: ignore[no-redef]
 
 if dask.config.get("distributed.dashboard.export-tool"):
     from distributed.dashboard.export_tool import ExportTool
@@ -123,6 +121,20 @@ BOKEH_THEME = Theme(
 )
 TICKS_1024 = {"base": 1024, "mantissas": [1, 2, 4, 8, 16, 32, 64, 128, 256, 512]}
 XLABEL_ORIENTATION = -math.pi / 9  # slanted downwards 20 degrees
+
+
+def _set_axis_properties(
+    plot: Plot, dimension: Literal["x", "y"], **props: Any
+) -> None:
+    # Bokeh 4 made ``plot.xaxis`` and ``plot.yaxis`` singular and made them
+    # raise LookupError when the plot has no such axis. Go through the
+    # ``plot.xaxes``/``plot.yaxes`` collections instead: Bokeh 4 returns a Many
+    # there, including when it is empty, and Bokeh 3 a splattable list that
+    # silently accepts property assignments when it is empty.
+    axes_attr = dimension + ("axes" if BOKEH_GE_400 else "axis")
+    for axis in getattr(plot, axes_attr):
+        for prop, prop_value in props.items():
+            setattr(axis, prop, prop_value)
 
 
 logos_dict = {
@@ -166,7 +178,7 @@ class Occupancy(DashboardComponent):
         self.root.xaxis.minor_tick_line_alpha = 0
         self.root.yaxis.visible = False
         self.root.ygrid.visible = False
-        # fig.xaxis[0].formatter = NumeralTickFormatter(format='0.0s')
+        # fig.xaxis.formatter = NumeralTickFormatter(format='0.0s')
         self.root.x_range.start = 0
 
         tap = TapTool(callback=OpenURL(url="./info/worker/@escaped_worker.html"))
@@ -357,8 +369,8 @@ class ClusterMemory(DashboardComponent, MemoryColor):
         )
         rect.nonselection_glyph = None
 
-        self.root.axis[0].ticker = BasicTicker(**TICKS_1024)
-        self.root.xaxis[0].formatter = NumeralTickFormatter(format="0.0 b")
+        self.root.xaxis.ticker = BasicTicker(**TICKS_1024)
+        self.root.xaxis.formatter = NumeralTickFormatter(format="0.0 b")
         self.root.xaxis.major_label_orientation = XLABEL_ORIENTATION
         self.root.xaxis.minor_tick_line_alpha = 0
         self.root.x_range = Range1d(start=0)
@@ -499,8 +511,8 @@ class WorkersMemory(DashboardComponent, MemoryColor):
         )
         rect.nonselection_glyph = None
 
-        self.root.axis[0].ticker = BasicTicker(**TICKS_1024)
-        self.root.xaxis[0].formatter = NumeralTickFormatter(format="0.0 b")
+        self.root.xaxis.ticker = BasicTicker(**TICKS_1024)
+        self.root.xaxis.formatter = NumeralTickFormatter(format="0.0 b")
         self.root.xaxis.major_label_orientation = XLABEL_ORIENTATION
         self.root.xaxis.minor_tick_line_alpha = 0
         self.root.x_range = Range1d(start=0)
@@ -627,7 +639,7 @@ class WorkersMemoryHistogram(DashboardComponent):
             **kwargs,
         )
 
-        self.root.xaxis[0].formatter = NumeralTickFormatter(format="0.0 b")
+        self.root.xaxis.formatter = NumeralTickFormatter(format="0.0 b")
         self.root.xaxis.ticker = AdaptiveTicker(**TICKS_1024)
         self.root.xaxis.major_label_orientation = XLABEL_ORIENTATION
 
@@ -706,8 +718,8 @@ class WorkersTransferBytes(DashboardComponent):
             source=self.source,
         )
 
-        self.root.axis[0].ticker = BasicTicker(**TICKS_1024)
-        self.root.xaxis[0].formatter = NumeralTickFormatter(format="0.0 b")
+        self.root.xaxis.ticker = BasicTicker(**TICKS_1024)
+        self.root.xaxis.formatter = NumeralTickFormatter(format="0.0 b")
         self.root.xaxis.major_label_orientation = XLABEL_ORIENTATION
         self.root.xaxis.minor_tick_line_alpha = 0
         self.root.x_range = Range1d(start=0)
@@ -796,7 +808,7 @@ class Hardware(DashboardComponent):
             mode="vline", tooltips=[("Bandwidth", "@bandwidth{0.00 b}/s")]
         )
         self.disk_figure.add_tools(hover)
-        self.disk_figure.yaxis[0].formatter = NumeralTickFormatter(format="0.0 b")
+        self.disk_figure.yaxis.formatter = NumeralTickFormatter(format="0.0 b")
         self.disk_figure.xgrid.visible = False
 
         # Memory
@@ -822,7 +834,7 @@ class Hardware(DashboardComponent):
             mode="vline", tooltips=[("Bandwidth", "@bandwidth{0.00 b}/s")]
         )
         self.memory_figure.add_tools(hover)
-        self.memory_figure.yaxis[0].formatter = NumeralTickFormatter(format="0.0 b")
+        self.memory_figure.yaxis.formatter = NumeralTickFormatter(format="0.0 b")
         self.memory_figure.xgrid.visible = False
 
         # Network
@@ -848,7 +860,7 @@ class Hardware(DashboardComponent):
             mode="vline", tooltips=[("Bandwidth", "@bandwidth{0.00 b}/s")]
         )
         self.network_figure.add_tools(hover)
-        self.network_figure.yaxis[0].formatter = NumeralTickFormatter(format="0.0 b")
+        self.network_figure.yaxis.formatter = NumeralTickFormatter(format="0.0 b")
         self.network_figure.xgrid.visible = False
 
         self.root = row(
@@ -941,7 +953,7 @@ class BandwidthTypes(DashboardComponent):
             color="blue",
         )
         self.root.x_range.start = 0
-        self.root.xaxis[0].formatter = NumeralTickFormatter(format="0.0 b")
+        self.root.xaxis.formatter = NumeralTickFormatter(format="0.0 b")
         self.root.xaxis.ticker = AdaptiveTicker(**TICKS_1024)
         rect.nonselection_glyph = None
 
@@ -1122,8 +1134,8 @@ class WorkerNetworkBandwidth(DashboardComponent):
             source=self.source,
         )
 
-        self.bandwidth.axis[0].ticker = BasicTicker(**TICKS_1024)
-        self.bandwidth.xaxis[0].formatter = NumeralTickFormatter(format="0.0 b")
+        self.bandwidth.xaxis.ticker = BasicTicker(**TICKS_1024)
+        self.bandwidth.xaxis.formatter = NumeralTickFormatter(format="0.0 b")
         self.bandwidth.xaxis.major_label_orientation = XLABEL_ORIENTATION
         self.bandwidth.xaxis.minor_tick_line_alpha = 0
         self.bandwidth.x_range = Range1d(start=0)
@@ -1162,8 +1174,8 @@ class WorkerNetworkBandwidth(DashboardComponent):
             source=self.source,
         )
 
-        self.disk.axis[0].ticker = BasicTicker(**TICKS_1024)
-        self.disk.xaxis[0].formatter = NumeralTickFormatter(format="0.0 b")
+        self.disk.xaxis.ticker = BasicTicker(**TICKS_1024)
+        self.disk.xaxis.formatter = NumeralTickFormatter(format="0.0 b")
         self.disk.xaxis.major_label_orientation = XLABEL_ORIENTATION
         self.disk.xaxis.minor_tick_line_alpha = 0
         self.disk.x_range = Range1d(start=0)
@@ -1287,7 +1299,7 @@ class SystemTimeseries(DashboardComponent):
 
         self.bandwidth.legend.location = "top_left"
         self.bandwidth.yaxis.axis_label = "bytes / second"
-        self.bandwidth.yaxis[0].formatter = NumeralTickFormatter(format="0.0b")
+        self.bandwidth.yaxis.formatter = NumeralTickFormatter(format="0.0b")
         self.bandwidth.y_range.start = 0
         self.bandwidth.yaxis.minor_tick_line_alpha = 0
         self.bandwidth.xgrid.visible = False
@@ -1326,7 +1338,7 @@ class SystemTimeseries(DashboardComponent):
             y="memory",
         )
         self.memory.yaxis.axis_label = "Bytes"
-        self.memory.yaxis[0].formatter = NumeralTickFormatter(format="0.0b")
+        self.memory.yaxis.formatter = NumeralTickFormatter(format="0.0b")
         self.memory.y_range.start = 0
         self.memory.yaxis.minor_tick_line_alpha = 0
         self.memory.xgrid.visible = False
@@ -1357,7 +1369,7 @@ class SystemTimeseries(DashboardComponent):
 
         self.disk.legend.location = "top_left"
         self.disk.yaxis.axis_label = "bytes / second"
-        self.disk.yaxis[0].formatter = NumeralTickFormatter(format="0.0b")
+        self.disk.yaxis.formatter = NumeralTickFormatter(format="0.0b")
         self.disk.y_range.start = 0
         self.disk.yaxis.minor_tick_line_alpha = 0
         self.disk.xgrid.visible = False
@@ -1452,7 +1464,7 @@ class ComputePerKey(DashboardComponent):
 
         fig.y_range.start = 0
         fig.yaxis.axis_label = "Time (s)"
-        fig.yaxis[0].formatter = NumeralTickFormatter(format="0")
+        fig.yaxis.formatter = NumeralTickFormatter(format="0")
         fig.yaxis.ticker = AdaptiveTicker(**TICKS_1024)
         fig.xaxis.major_label_orientation = XLABEL_ORIENTATION
         rect.nonselection_glyph = None
@@ -1503,9 +1515,10 @@ class ComputePerKey(DashboardComponent):
             source=self.compute_source,
         )
 
-        fig2.axis.axis_label = None
-        fig2.axis.visible = False
-        fig2.grid.grid_line_color = None
+        _set_axis_properties(fig2, "x", axis_label=None, visible=False)
+        _set_axis_properties(fig2, "y", axis_label=None, visible=False)
+        fig2.xgrid.grid_line_color = None
+        fig2.ygrid.grid_line_color = None
         fig2.add_layout(
             Title(
                 text="Note: tasks less than 2% of max are not displayed",
@@ -1526,7 +1539,11 @@ class ComputePerKey(DashboardComponent):
         self.wedge_fig = fig2
         tab2 = TabPanel(child=fig2, title="Pie Chart")
 
-        self.root = Tabs(tabs=[tab1, tab2], sizing_mode="stretch_both")
+        self.root = Tabs(
+            tabs=[tab1, tab2],
+            sizing_mode="stretch_both",
+            **_TABS_STYLESHEETS_KWARGS,
+        )
 
     @without_property_validation
     @log_errors
@@ -1610,7 +1627,7 @@ class AggregateAction(DashboardComponent):
         )
 
         self.root.y_range.start = 0
-        self.root.yaxis[0].formatter = NumeralTickFormatter(format="0")
+        self.root.yaxis.formatter = NumeralTickFormatter(format="0")
         self.root.yaxis.axis_label = "Time (s)"
         self.root.yaxis.ticker = AdaptiveTicker(**TICKS_1024)
         self.root.xaxis.major_label_orientation = XLABEL_ORIENTATION
@@ -1694,7 +1711,7 @@ class MemoryByKey(DashboardComponent):
         rect = self.root.vbar(
             source=self.source, x="name", top="nbytes", width=0.9, color="color"
         )
-        self.root.yaxis[0].formatter = NumeralTickFormatter(format="0.0 b")
+        self.root.yaxis.formatter = NumeralTickFormatter(format="0.0 b")
         self.root.yaxis.ticker = AdaptiveTicker(**TICKS_1024)
         self.root.xaxis.major_label_orientation = XLABEL_ORIENTATION
         rect.nonselection_glyph = None
@@ -2227,13 +2244,17 @@ def task_stream_figure(clear_interval="20s", **kwargs):
     )
     rect.nonselection_glyph = None
 
-    root.yaxis.major_label_text_alpha = 0
-    root.yaxis.minor_tick_line_alpha = 0
-    root.yaxis.major_tick_line_alpha = 0
+    _set_axis_properties(
+        root,
+        "y",
+        major_label_text_alpha=0,
+        minor_tick_line_alpha=0,
+        major_tick_line_alpha=0,
+    )
     if BOKEH_VERSION < parse_version("3.8.0") and BOKEH_VERSION >= parse_version(
         "3.5.2"
     ):
-        root.xaxis[0].formatter = DatetimeTickFormatter(
+        root.xaxis.formatter = DatetimeTickFormatter(
             boundary_scaling=False, context=None
         )  # remove full date context misleading for users
     root.xgrid.visible = False
@@ -2509,7 +2530,8 @@ class TaskGroupGraph(DashboardComponent):
         self.arrows_source = ColumnDataSource({"xs": [], "ys": [], "xe": [], "ye": []})
 
         self.root = figure(title="Task Groups Graph", match_aspect=True, **kwargs)
-        self.root.axis.visible = False
+        _set_axis_properties(self.root, "x", visible=False)
+        _set_axis_properties(self.root, "y", visible=False)
         self.subtitle = Title(text=" ", text_font_style="italic")
         self.root.add_layout(self.subtitle, "above")
 
@@ -2931,9 +2953,13 @@ class TaskGroupProgress(DashboardComponent):
             y_axis_location=None,
             **kwargs,
         )
-        self.root.yaxis.major_label_text_alpha = 0
-        self.root.yaxis.minor_tick_line_alpha = 0
-        self.root.yaxis.major_tick_line_alpha = 0
+        _set_axis_properties(
+            self.root,
+            "y",
+            major_label_text_alpha=0,
+            minor_tick_line_alpha=0,
+            major_tick_line_alpha=0,
+        )
         self.root.xgrid.visible = False
 
         self.root.add_tools(
@@ -3477,7 +3503,7 @@ class FinePerformanceMetrics(DashboardComponent):
         self.substantial_change = True
         assert self.task_exec_by_prefix_chart
         fmt = self._bokeh_unit_format()
-        self.task_exec_by_prefix_chart.xaxis[0].formatter.format = fmt
+        self.task_exec_by_prefix_chart.xaxis.formatter.format = fmt
 
     @without_property_validation
     @log_errors
@@ -3748,9 +3774,10 @@ class FinePerformanceMetrics(DashboardComponent):
             tooltips="@{activity}: @text<br>total: @{total_text}",
             x_range=(-0.5, 1.0),
         )
-        piechart.axis.axis_label = None
-        piechart.axis.visible = False
-        piechart.grid.grid_line_color = None
+        _set_axis_properties(piechart, "x", axis_label=None, visible=False)
+        _set_axis_properties(piechart, "y", axis_label=None, visible=False)
+        piechart.xgrid.grid_line_color = None
+        piechart.ygrid.grid_line_color = None
 
         piechart.wedge(
             x=0,
@@ -3821,9 +3848,10 @@ class FinePerformanceMetrics(DashboardComponent):
         # As of Bokeh 3.1, DataRange1D (the default) does not work when switching back
         # from bytes (GiBs) to seconds (hundreds). So we need to manually update it.
         barchart.x_range = Range1d(0, 1)
-        barchart.xaxis[0].formatter = NumeralTickFormatter(format="00:00:00")
+        barchart.xaxis.formatter = NumeralTickFormatter(format="00:00:00")
         barchart.xaxis.major_label_orientation = 0.4
-        barchart.grid.grid_line_color = None
+        barchart.xgrid.grid_line_color = None
+        barchart.ygrid.grid_line_color = None
         return barchart
 
     def _update_task_execution_by_prefix_chart(self) -> None:
@@ -4417,7 +4445,7 @@ class Shuffling(DashboardComponent):
         self.comm_memory.add_tools(hover)
         self.comm_memory.x_range.start = 0
         self.comm_memory.x_range.end = 1
-        self.comm_memory.xaxis[0].formatter = NumeralTickFormatter(format="0.0 b")
+        self.comm_memory.xaxis.formatter = NumeralTickFormatter(format="0.0 b")
 
         self.disk_memory = figure(
             title="Disk Buffer",
@@ -4447,7 +4475,7 @@ class Shuffling(DashboardComponent):
             mode="hline",
         )
         self.disk_memory.add_tools(hover)
-        self.disk_memory.xaxis[0].formatter = NumeralTickFormatter(format="0.0 b")
+        self.disk_memory.xaxis.formatter = NumeralTickFormatter(format="0.0 b")
 
         self.totals = figure(
             title="Total movement",
@@ -4473,7 +4501,7 @@ class Shuffling(DashboardComponent):
 
         self.totals.xgrid.grid_line_color = None
         self.totals.y_range.start = 0
-        self.totals.yaxis[0].formatter = NumeralTickFormatter(format="0.0 b")
+        self.totals.yaxis.formatter = NumeralTickFormatter(format="0.0 b")
 
         hover = HoverTool(
             tooltips=[("Total", "@values{0.00b}")],
@@ -4782,7 +4810,12 @@ def status_doc(scheduler, extra, doc):
         tab.child.toolbar_location = "above"
         tab.child.add_tools(help_)
 
-    proc_tabs = Tabs(tabs=tabs, name="processing_tabs", sizing_mode="stretch_both")
+    proc_tabs = Tabs(
+        tabs=tabs,
+        name="processing_tabs",
+        sizing_mode="stretch_both",
+        **_TABS_STYLESHEETS_KWARGS,
+    )
     doc.add_root(proc_tabs)
 
     task_stream = TaskStream(

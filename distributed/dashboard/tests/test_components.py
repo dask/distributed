@@ -5,14 +5,18 @@ import pytest
 pytest.importorskip("bokeh")
 
 import sys
+from typing import Literal
 
-from bokeh.models import ColumnDataSource, Model
+from bokeh.models import Axis, ColumnDataSource, Model, Plot
+from bokeh.plotting import figure
 
+from distributed.dashboard.components.scheduler import _set_axis_properties
 from distributed.dashboard.components.shared import (
     Processing,
     ProfilePlot,
     ProfileTimePlot,
 )
+from distributed.dashboard.utils import BOKEH_GE_400
 from distributed.utils_test import gen_cluster, slowinc
 
 
@@ -21,6 +25,33 @@ def test_basic(Component):
     c = Component()
     assert isinstance(c.source, ColumnDataSource)
     assert isinstance(c.root, Model)
+
+
+def _axes(plot: Plot, dimension: Literal["x", "y"]) -> list[Axis]:
+    if BOKEH_GE_400:
+        return list(getattr(plot, f"{dimension}axes"))
+    return list(getattr(plot, f"{dimension}axis"))
+
+
+@pytest.mark.parametrize("dimension", ["x", "y"])
+def test_set_axis_properties(dimension: Literal["x", "y"]) -> None:
+    plot = figure()
+    _set_axis_properties(plot, dimension, major_label_text_alpha=0.5)
+
+    axes = _axes(plot, dimension)
+    assert axes
+    assert all(axis.major_label_text_alpha == 0.5 for axis in axes)
+
+    other: Literal["x", "y"] = "y" if dimension == "x" else "x"
+    assert all(axis.major_label_text_alpha != 0.5 for axis in _axes(plot, other))
+
+
+def test_set_axis_properties_missing_axis() -> None:
+    # Bokeh 4 raises LookupError on ``plot.yaxis`` when the plot has no y axis.
+    # The helper must silently do nothing, like Bokeh 3 does for an empty
+    # splattable list.
+    plot = figure(y_axis_location=None)
+    _set_axis_properties(plot, "y", major_label_text_alpha=0.5)
 
 
 @pytest.mark.skipif(sys.version_info.minor == 11, reason="Profiler disabled")
