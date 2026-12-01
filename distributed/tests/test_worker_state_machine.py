@@ -6,14 +6,14 @@ import pickle
 from collections import defaultdict
 from collections.abc import Iterator
 from time import sleep
+from typing import Any
 
 import pytest
 from tlz import first
 
 from dask.sizeof import sizeof
 
-import distributed.profile as profile
-from distributed import Nanny, Worker, wait
+from distributed import Nanny, Worker, profile, wait
 from distributed.compatibility import MACOS, WINDOWS
 from distributed.protocol.serialize import Serialize
 from distributed.scheduler import TaskState as SchedulerTaskState
@@ -254,13 +254,13 @@ def test_WorkerState_pickle(ws):
     [
         (
             InvalidTransition,
-            dict(key="x", start="released", finish="waiting", story=[]),
+            {"key": "x", "start": "released", "finish": "waiting", "story": []},
         ),
         (
             TransitionCounterMaxExceeded,
-            dict(key="x", start="released", finish="waiting", story=[]),
+            {"key": "x", "start": "released", "finish": "waiting", "story": []},
         ),
-        (InvalidTaskState, dict(key="x", state="released", story=[])),
+        (InvalidTaskState, {"key": "x", "state": "released", "story": []}),
     ],
 )
 @pytest.mark.parametrize("positional", [False, True])
@@ -275,7 +275,7 @@ def test_pickle_exceptions(cls, kwargs, positional):
         assert getattr(e2, k) == v
 
 
-def traverse_subclasses(cls: type) -> Iterator[type]:
+def traverse_subclasses(cls: type[Any]) -> Iterator[type[Any]]:
     yield cls
     for subcls in cls.__subclasses__():
         yield from traverse_subclasses(subcls)
@@ -618,6 +618,55 @@ async def test_fetch_via_amm_to_compute(c, s, a, b):
             (f1.key, "released", "fetch", "fetch", {}),
             (f1.key, "compute-task", "fetch"),
             (f1.key, "put-in-memory"),
+        ],
+    )
+
+
+@gen_cluster(client=True, nthreads=[("", 1)] * 3, config=NO_AMM)
+async def test_fetch_via_amm_to_compute_with_dependency(c, s, w1, w2, w3):
+    """Like test_fetch_via_amm_to_compute, but the task has a dependency which is not
+    in memory on the worker that is fetching it
+    """
+    x = c.submit(inc, 1, key="x", workers=[w3.address])
+    y = c.submit(inc, x, key="y", workers=[w1.address, w2.address])
+    await y
+    a, b = (w1, w2) if "y" in w1.data else (w2, w1)
+
+    with freeze_data_fetching(b):
+        s.request_acquire_replicas(b.address, ["y"], stimulus_id="test")
+        await wait_for_state("y", "fetch", b)
+        await a.close()
+
+    assert await y == 3
+    assert_story(
+        b.state.log,
+        [
+            ("y", "ensure-task-exists", "released"),
+            ("y", "compute-task", "fetch"),
+            ("y", "put-in-memory"),
+        ],
+    )
+
+
+def test_acquire_replicas_to_compute_with_dependency(ws):
+    """A task in fetch state, requested by the AMM, is asked to be computed and its
+    dependency is not in memory on this worker
+    """
+    ws2 = "127.0.0.1:2"
+    instructions = ws.handle_stimulus(
+        PauseEvent(stimulus_id="s1"),
+        AcquireReplicasEvent(who_has={"x": [ws2]}, nbytes={"x": 1}, stimulus_id="s2"),
+        ComputeTaskEvent.dummy("x", who_has={"y": [ws2]}, stimulus_id="s3"),
+    )
+    assert instructions == []
+    assert ws.tasks["x"].state == "waiting"
+    assert ws.tasks["y"].state == "fetch"
+    assert ws.fetch_count == 1
+    assert_story(
+        ws.story("x"),
+        [
+            ("x", "compute-task", "fetch"),
+            ("x", "fetch", "waiting", "waiting", {"y": "fetch"}),
         ],
     )
 
@@ -1033,7 +1082,7 @@ def test_aggregate_gather_deps(ws, nbytes, n_in_flight_per_worker, n_remote_work
     instructions = ws.handle_stimulus(
         AcquireReplicasEvent(
             who_has=who_has,
-            nbytes={task: nbytes for task in who_has.keys()},
+            nbytes={task: nbytes for task in who_has},
             stimulus_id="s1",
         )
     )

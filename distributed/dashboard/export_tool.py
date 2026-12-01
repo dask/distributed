@@ -3,10 +3,21 @@ from __future__ import annotations
 import os
 
 from bokeh.core.properties import Int, String
-from bokeh.embed import file_html
 from bokeh.models import Tool
 from bokeh.resources import CDN
 from bokeh.util.compiler import JavaScript
+
+from distributed.dashboard.utils import BOKEH_GE_400
+
+if BOKEH_GE_400:
+    from bokeh.embed import embed
+
+    def file_html(model, resources, title):
+        return embed(model).page(resources=resources, title=title)
+
+else:
+    from bokeh.embed import file_html  # type: ignore[no-redef]
+
 
 fn = __file__
 fn = os.path.join(os.path.dirname(fn), "export_tool.js")

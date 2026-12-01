@@ -48,8 +48,8 @@ logger = logging.getLogger("distributed.worker.state_machine")
 if TYPE_CHECKING:
     from typing import ParamSpec, TypeAlias
 
-    # TODO import from typing (NotRequired requires Python >=3.11)
-    from typing_extensions import NotRequired
+    # TODO import from typing (requires Python >=3.11)
+    from typing_extensions import NotRequired, Self
 
     P = ParamSpec("P")
 
@@ -231,9 +231,9 @@ class TaskState:
     state: TaskStateState = "released"
     #: The previous state of the task. It is not None iff :attr:`state` in
     #: (cancelled, resumed).
-    previous: Literal["executing", "long-running", "flight", None] = None
+    previous: Literal["executing", "long-running", "flight"] | None = None
     #: The next state of the task. It is not None iff :attr:`state` == resumed.
-    next: Literal["fetch", "waiting", None] = None
+    next: Literal["fetch", "waiting"] | None = None
 
     #: The priority this task given by the scheduler. Determines run order.
     priority: tuple[int, ...] | None = None
@@ -571,7 +571,7 @@ class StateMachineEvent:
     # handled: float | None = field(init=False, default=None)
     _classes: ClassVar[dict[str, type[StateMachineEvent]]] = {}
 
-    def __new__(cls, *args: Any, **kwargs: Any) -> StateMachineEvent:
+    def __new__(cls, *args: Any, **kwargs: Any) -> Self:
         """Hack to initialize the ``handled`` attribute in Python <3.10"""
         self = object.__new__(cls)
         self.handled = None
@@ -1921,6 +1921,15 @@ class WorkerState:
         self.fetch_count -= 1
         return self._transition_generic_released(ts, stimulus_id=stimulus_id)
 
+    def _transition_fetch_waiting(
+        self, ts: TaskState, *, stimulus_id: str
+    ) -> RecsInstrs:
+        # Going through released would recommend releasing the dependencies that
+        # _transition_released_waiting then recommends to fetch
+        self.fetch_count -= 1
+        self._purge_state(ts)
+        return self._transition_released_waiting(ts, stimulus_id=stimulus_id)
+
     def _transition_memory_released(
         self, ts: TaskState, *, stimulus_id: str
     ) -> RecsInstrs:
@@ -2514,6 +2523,7 @@ class WorkerState:
         ("fetch", "flight"): _transition_fetch_flight,
         ("fetch", "missing"): _transition_fetch_missing,
         ("fetch", "released"): _transition_fetch_released,
+        ("fetch", "waiting"): _transition_fetch_waiting,
         ("flight", "error"): _transition_generic_error,
         ("flight", "fetch"): _transition_flight_fetch,
         ("flight", "memory"): _transition_flight_memory,

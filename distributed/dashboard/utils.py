@@ -15,8 +15,21 @@ except ImportError:
     np = None  # type: ignore
 
 BOKEH_VERSION = Version(bokeh.__version__)
+BOKEH_GE_400 = BOKEH_VERSION >= Version("4.0.0.dev0")
 
 PROFILING = False
+
+_TABS_STYLESHEETS_KWARGS = (
+    {
+        # Bokeh 4 sizes tab panels to their content, which collapses plots that
+        # use sizing_mode="stretch_both" to their minimum size.
+        "stylesheets": [
+            ".bk-panel, .bk-panel > .bk-Figure { width: 100% !important; height: 100% !important; }"
+        ]
+    }
+    if BOKEH_GE_400
+    else {}
+)
 
 _DATATABLE_STYLESHEETS_KWARGS = {
     "stylesheets": [
@@ -44,11 +57,14 @@ def update(source, data):
         arrays
     3.  If profiling then perform the update in another callback
     """
-    if not np or not any(
-        isinstance(v, np.ndarray) for v in chain(source.data.values(), data.values())
-    ):
-        if source.data == data:
-            return
+    if (
+        not np
+        or not any(
+            isinstance(v, np.ndarray)
+            for v in chain(source.data.values(), data.values())
+        )
+    ) and source.data == data:
+        return
     if np and len(data[first(data)]) > 10:
         d = {}
         for k, v in data.items():

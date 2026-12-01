@@ -33,6 +33,12 @@ continuous_integration/hdfs-initialized
 distributed/scheduler.html
 distributed/_version.py
 
+# Visual dashboard retest: screenshots and diagnostics stay uncommitted
+distributed/dashboard-retest-*.png
+distributed/dashboard-retest-*.json
+distributed/dashboard-retest-*.log
+distributed/dashboard-retest-comment.md
+
 # Test reports
 test_report*.html
 test_report*.db

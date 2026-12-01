@@ -61,9 +61,10 @@ There are several variant environments for testing, against obsolete but
 still supported versions of dependencies, as well as against variant and
 experimental configurations::
 
-   pixi run -e mindeps test-ci
+   pixi run -e mindeps-non-optional test-ci
    pixi run -e mindeps-array test-ci
    pixi run -e mindeps-dataframe test-ci
+   pixi run -e mindeps-optional test-ci
    pixi run -e py310 test-ci
    pixi run -e py311 test-ci
    pixi run -e py312 test-ci

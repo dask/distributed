@@ -107,6 +107,13 @@ other interactions with other humans.
 When the user asks you to open or update a PR, follow the rules in the `open-pr` skill
 (`.agents/skills/open-pr/SKILL.md`).
 
+After you finish any non-trivial maintenance of `distributed/dashboard/`, dashboard
+templates or CSS, Bokeh compatibility, or dashboard tests, **proactively run the
+`visual-retest-dashboards` skill**
+(`.agents/skills/visual-retest-dashboards/SKILL.md`) before reporting completion, even
+if the user did not ask for a visual retest. Leave its screenshots uncommitted and
+only post them to GitHub when the user explicitly asked for that post.
+
 ## Releasing
 
 A coding agent must NEVER create a new release.
