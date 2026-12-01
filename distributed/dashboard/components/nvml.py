@@ -76,8 +76,8 @@ class GPUCurrentLoad(DashboardComponent):
         )
         rect.nonselection_glyph = None
 
-        memory.axis[0].ticker = BasicTicker(**TICKS_1024)
-        memory.xaxis[0].formatter = NumeralTickFormatter(format="0.0 b")
+        memory.xaxis.ticker = BasicTicker(**TICKS_1024)
+        memory.xaxis.formatter = NumeralTickFormatter(format="0.0 b")
         memory.xaxis.major_label_orientation = -math.pi / 12
         memory.x_range.start = 0
 

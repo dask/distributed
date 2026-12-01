@@ -106,6 +106,12 @@ body {
 
 /* The bokeh-specific CSS below can be removed once `bokeh=3` is the
 minimum supported version */
+/* Bokeh 4 wraps embedded roots in an extra div with an intrinsic height.
+   Make it transparent to layout, as Bokeh 3's `display: contents` mount did. */
+.bk-embed-root {
+  display: contents;
+}
+
 .bk-root .bk-toolbar-box .bk-toolbar-right {
   top: 4px;
   right: 4px;

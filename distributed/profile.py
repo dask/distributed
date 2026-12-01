@@ -537,7 +537,8 @@ def plot_figure(data, **kwargs):
 
     fig.xaxis.visible = False
     fig.yaxis.visible = False
-    fig.grid.visible = False
+    fig.xgrid.visible = False
+    fig.ygrid.visible = False
 
     return fig, source
 

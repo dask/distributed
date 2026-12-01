@@ -233,7 +233,8 @@ class ProfileTimePlot(DashboardComponent):
             radius=1,
         )
         self.ts_plot.yaxis.visible = False
-        self.ts_plot.grid.visible = False
+        self.ts_plot.xgrid.visible = False
+        self.ts_plot.ygrid.visible = False
 
         @log_errors
         def ts_change(attr, old, new):
@@ -386,7 +387,8 @@ class ProfileServer(DashboardComponent):
             radius=1,
         )
         self.ts_plot.yaxis.visible = False
-        self.ts_plot.grid.visible = False
+        self.ts_plot.xgrid.visible = False
+        self.ts_plot.ygrid.visible = False
 
         @log_errors
         def ts_change(attr, old, new):
@@ -537,9 +539,9 @@ class SystemMonitor(DashboardComponent):
         )
         self.bandwidth.yaxis.axis_label = "Bytes / second"
 
-        # self.cpu.yaxis[0].formatter = NumeralTickFormatter(format='0%')
-        self.bandwidth.yaxis[0].formatter = NumeralTickFormatter(format="0.0b")
-        self.mem.yaxis[0].formatter = NumeralTickFormatter(format="0.0b")
+        # self.cpu.yaxis.formatter = NumeralTickFormatter(format='0%')
+        self.bandwidth.yaxis.formatter = NumeralTickFormatter(format="0.0b")
+        self.mem.yaxis.formatter = NumeralTickFormatter(format="0.0b")
 
         plots = [self.cpu, self.mem, self.bandwidth]
 
