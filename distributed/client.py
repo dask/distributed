@@ -2036,12 +2036,12 @@ class Client(SyncMethodMixin):
         Parameters
         ----------
         func : callable
-            Callable to be scheduled as ``func(*args **kwargs)``. If ``func`` returns a
+            Callable to be scheduled as ``func(*args, **kwargs)``. If ``func`` returns a
             coroutine, it will be run on the main event loop of a worker. Otherwise
             ``func`` will be run in a worker's task executor pool (see
             ``Worker.executors`` for more information.)
         *args
-            Optional positional arguments
+            Optional positional arguments to ``func``
         key : str
             Unique identifier for the task.  Defaults to function-name and hash
         workers : string or iterable of strings
@@ -2074,6 +2074,7 @@ class Client(SyncMethodMixin):
             of ``pure`` will be reverted to False, since an actor is stateful.
             See :ref:`pure functions` for more details.
         **kwargs
+            Optional keyword arguments to ``func``
 
         Examples
         --------
