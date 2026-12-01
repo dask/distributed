@@ -1,3 +1,14 @@
+"""Python 3.14t makes warnings filters (warnings.catch_warnings) context-local instead
+of process-global. This is also available as an opt-in on GIL-enabled Python 3.14+; see
+https://docs.python.org/3/using/cmdline.html#envvar-PYTHON_CONTEXT_AWARE_WARNINGS
+
+pytest.warns and pytest.mark.filterwarnings enter warnings.catch_warnings() on the test
+thread. Distributed runs clients, schedulers, and workers on long-lived event loop
+threads and tasks which were started before the test entered that context, so they would
+otherwise keep the global ``-W error`` filter and either raise or fail to record
+warnings issued by RPC handlers and tasks.
+"""
+
 from __future__ import annotations
 
 import asyncio
@@ -9,45 +20,24 @@ import uuid
 import warnings
 import weakref
 from collections import deque
-from collections.abc import Iterator
+from collections.abc import Generator
 from contextlib import AbstractContextManager, contextmanager, nullcontext
 from typing import TYPE_CHECKING, Any, TypeVar
 
 if TYPE_CHECKING:
     from distributed.comm.core import Comm
 
-# Python 3.14t makes warnings filters context-local instead of process-global.
-# This is also available as an opt-in on GIL-enabled Python 3.14+; see
-# https://docs.python.org/3/using/cmdline.html#envvar-PYTHON_CONTEXT_AWARE_WARNINGS
-#
-# pytest.warns and pytest.mark.filterwarnings enter warnings.catch_warnings() on
-# the test thread. Distributed runs clients, schedulers, and workers on long-lived
-# event loop threads and tasks which were started before the test entered that
-# context, so they would otherwise keep the global ``-W error`` filter and either
-# raise or fail to record warnings issued by RPC handlers and tasks.
-#
-# Warning filters are meaningful only within the process that created them.
-# During the comm handshake, peers exchange an ephemeral token; when both
-# endpoints live in the same process, they pair up over an in-memory FIFO side
-# channel without altering the wire protocol or frame layout for any transport.
-# Remote peers ignore the unknown handshake key and incur zero per-message cost.
+if sys.version_info >= (3, 14):
+    CONTEXT_AWARE_WARNINGS = bool(sys.flags.context_aware_warnings)
+else:
+    CONTEXT_AWARE_WARNINGS = False
 
-_HANDSHAKE_KEY = "_warnings_peer"
 _T = TypeVar("_T")
-
-_WARNINGS_CONTEXT_VAR: contextvars.ContextVar[object] | None = getattr(
-    warnings, "_warnings_context", None
-)
-CONTEXT_AWARE_WARNINGS = bool(
-    getattr(sys.flags, "context_aware_warnings", False)
-) and isinstance(_WARNINGS_CONTEXT_VAR, contextvars.ContextVar)
-
+_HANDSHAKE_KEY = "_warnings_peer"
 _NO_CONTEXT = nullcontext()
 _batched_contexts_var: contextvars.ContextVar[list[object | None] | None] = (
     contextvars.ContextVar("_distributed_batched_warning_contexts", default=None)
 )
-
-
 _pending_handshakes: weakref.WeakValueDictionary[bytes, deque[Any]] = (
     weakref.WeakValueDictionary()
 )
@@ -62,6 +52,7 @@ def _clear_after_fork() -> None:
     _pending_lock = threading.Lock()
 
 
+# Availability: Unix, not WASI, not Android, not iOS.
 if hasattr(os, "register_at_fork"):
     os.register_at_fork(after_in_child=_clear_after_fork)
 
@@ -77,7 +68,7 @@ class ContextMessage(dict):
 
 
 @contextmanager
-def _set_contextvar(var: contextvars.ContextVar[_T], value: _T) -> Iterator[None]:
+def _set_contextvar(var: contextvars.ContextVar[_T], value: _T) -> Generator[None]:
     token = var.set(value)
     try:
         yield
@@ -92,10 +83,10 @@ def _set_contextvar(var: contextvars.ContextVar[_T], value: _T) -> Iterator[None
 
 def capture_warning_context() -> object | None:
     """Return the effective warnings context for the current Context."""
-    if not CONTEXT_AWARE_WARNINGS or _WARNINGS_CONTEXT_VAR is None:
+    if not CONTEXT_AWARE_WARNINGS:
         return None
     try:
-        return _WARNINGS_CONTEXT_VAR.get()
+        return warnings._warnings_context.get()  # type: ignore[attr-defined]
     except LookupError:
         # An unset ContextVar means the process-global warnings context. Propagate
         # it explicitly so the receiver does not keep an unrelated local context.
@@ -111,7 +102,17 @@ def use_batched_warning_contexts(
     return _set_contextvar(_batched_contexts_var, contexts)
 
 
-def _wrap_item(item: Any, ctx: object | None) -> Any:
+def warning_context_for(msg: Any) -> AbstractContextManager[None]:
+    """Apply the sender's warnings context in the current event loop task."""
+    if isinstance(msg, ContextMessage) and msg.warning_context is not None:
+        return _set_contextvar(
+            warnings._warnings_context,  # type: ignore[attr-defined]
+            msg.warning_context,
+        )
+    return _NO_CONTEXT
+
+
+def _wrap_item(item: Any, ctx: object) -> Any:
     assert ctx is not None
     if type(item) in (dict, ContextMessage):
         return ContextMessage(item, ctx)
@@ -181,7 +182,22 @@ def _attach_local_comm(
 
 
 async def exchange_handshake(comm: Comm, local_info: dict[str, Any]) -> dict[str, Any]:
-    """Exchange comm handshake info and pair in-process peers for warnings context."""
+    """Exchange comm handshake info and pair in-process peers for warnings context.
+
+    This lets:
+
+        distributed.warn(...)
+        distributed.get_worker().log_event("warn", ...)
+
+    propagate from a task running on an in-process worker (e.g.
+    `LocalCluster(processes=False)`) back to the client.
+
+    Warning filters are meaningful only within the process that created them. During the
+    comm handshake, peers exchange an ephemeral token; when both endpoints live in the
+    same process, they pair up over an in-memory FIFO side channel without altering the
+    wire protocol or frame layout for any transport. Remote peers ignore the unknown
+    handshake key and incur zero per-message cost.
+    """
     if not CONTEXT_AWARE_WARNINGS:
         await comm.write(local_info)
         return await comm.read()
@@ -216,14 +232,3 @@ async def exchange_handshake(comm: Comm, local_info: dict[str, Any]) -> dict[str
             _pending_handshakes.pop(token, None)
 
     return handshake
-
-
-def warning_context_for(msg: Any) -> AbstractContextManager[None]:
-    """Apply the sender's warnings context in the current event loop task."""
-    if (
-        isinstance(msg, ContextMessage)
-        and msg.warning_context is not None
-        and _WARNINGS_CONTEXT_VAR is not None
-    ):
-        return _set_contextvar(_WARNINGS_CONTEXT_VAR, msg.warning_context)
-    return _NO_CONTEXT
