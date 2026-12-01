@@ -4,8 +4,6 @@ import pytest
 
 memray = pytest.importorskip("memray")
 
-pytestmark = pytest.mark.memray
-
 from distributed import Client, LocalCluster
 from distributed.diagnostics.memray import memray_scheduler, memray_workers
 
