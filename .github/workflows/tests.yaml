@@ -52,11 +52,11 @@ jobs:
 
           # Minimum dependencies
           - os: ubuntu-latest
-            environment: mindeps
+            environment: mindeps-non-optional
             task: test-ci
             partition: ci1
           - os: ubuntu-latest
-            environment: mindeps
+            environment: mindeps-non-optional
             task: test-ci
             partition: not ci1
 
@@ -75,6 +75,15 @@ jobs:
             partition: ci1
           - os: ubuntu-latest
             environment: mindeps-dataframe
+            task: test-ci
+            partition: not ci1
+
+          - os: ubuntu-latest
+            environment: mindeps-optional
+            task: test-ci
+            partition: ci1
+          - os: ubuntu-latest
+            environment: mindeps-optional
             task: test-ci
             partition: not ci1
 

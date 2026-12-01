@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import keras
+from packaging.version import parse as parse_version
 
 from distributed.protocol.serialize import (
     dask_deserialize,
@@ -12,9 +13,9 @@ from distributed.protocol.serialize import (
 
 @dask_serialize.register(keras.Model)
 def serialize_keras_model(model):
-    if keras.__version__ < "1.2.0":
+    if parse_version(keras.__version__) < parse_version("2.6.0"):
         raise ImportError(
-            "Need Keras >= 1.2.0. Try python -m pip install keras --upgrade --no-deps"
+            "Need Keras >= 2.6.0. Try python -m pip install keras --upgrade --no-deps"
         )
 
     header = model._updated_config()
