@@ -79,6 +79,8 @@ try:
 except ImportError:
     pa = None
 
+pytestmark = pytest.mark.ci1
+
 
 @pytest.fixture(params=[0, 0.3, 1], ids=["none", "some", "all"])
 def lose_annotations(request):

@@ -35,6 +35,8 @@ from distributed.utils_test import (
 )
 from distributed.worker_state_machine import AcquireReplicasEvent
 
+pytestmark = pytest.mark.ci1
+
 
 @contextmanager
 def assert_amm_log(expect: list[str]) -> Generator[None]:
