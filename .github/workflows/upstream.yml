@@ -28,6 +28,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
+        # Note: after adding/removing builds here, update
+        # codecov.yml to match.
         environment: [py314, nightly]
         partition: [ci1, not ci1]
 

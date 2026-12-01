@@ -1,15 +1,17 @@
 codecov:
   require_ci_to_pass: yes
-  # codecov pushes a failing status update to github actions before all the
-  # test runs have completed (this is later updated to passing after more test
-  # runs pass, but the initial red X is annoying). As far as I can tell from
-  # https://docs.codecov.com/docs/merging-reports this shouldn't be happening,
-  # but it is. Here we set a minimum number of builds before notifying in the
-  # hopes that it will stop this behavior.
-  # This number is informed by the number of builds defined by the matrix in
-  # .github/workflows/tests.yml.  
+  # codecov pushes a failing status update to github actions before all the test runs
+  # have completed (this is later updated to passing after more test runs pass, but the
+  # initial red X is annoying). https://docs.codecov.com/docs/merging-reports explains
+  # this shouldn't happen, but it is. Here we set a minimum number of builds before
+  # notifying in the hopes that it will stop this behavior.
+  #
+  # This number is informed by the number of builds defined by the matrices in
+  # .github/workflows/tests.yml and .github/workflows/upstream.yml.
+  # At the moment of writing there are 52 CI workflows that end with
+  # codecov/codecov-action; wait for 90% of them.
   notify:
-    after_n_builds: 40
+    after_n_builds: 46
 
 ignore:
   # Files that exercise GPU-only functionality or are only tested by gpuCI
