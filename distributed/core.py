@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import asyncio
-import functools
 import inspect
 import logging
 import math
@@ -119,34 +118,6 @@ tick_maximum_delay = parse_timedelta(
 LOG_PDB = dask.config.get("distributed.admin.pdb-on-err")
 
 
-def _expects_comm(func: Callable) -> bool:
-    """Return True if func expects a first argument named 'comm';
-    False otherwise.
-    """
-    if inspect.ismethod(func):
-        # A bound method's signature omits ``self``, so cache on the
-        # underlying function and record that its first parameter is bound.
-        # Caching the bound method itself would keep the Server alive forever.
-        return _expects_comm_cached(func.__func__, True)
-    if isinstance(func, types.FunctionType):
-        return _expects_comm_cached(func, False)
-    # Don't cache arbitrary callables: they can be short-lived objects such
-    # as functools.partial or closures, which would leak in the same way.
-    return _expects_comm_uncached(func, False)
-
-
-def _expects_comm_uncached(func: Callable, is_bound: bool) -> bool:
-    params = list(inspect.signature(func).parameters)
-    if is_bound:
-        return params[1:2] == ["comm"]
-    return params[:1] == ["comm"]
-
-
-@functools.cache
-def _expects_comm_cached(func: Callable, is_bound: bool) -> bool:
-    return _expects_comm_uncached(func, is_bound)
-
-
 class Server:
     """Dask Distributed Server
 
@@ -192,6 +163,7 @@ class Server:
     id: str
     blocked_handlers: list[str]
     handlers: dict[str, Callable]
+    _handlers_expect_comm: dict[str, bool]
     stream_handlers: dict[str, Callable]
     listeners: list[Listener]
     counters: defaultdict[str, Counter]
@@ -289,6 +261,9 @@ class Server:
             "dump_state": self._to_dict,
         }
         self.handlers.update(handlers)
+        # Cache. Don't populate now to cater for handlers injected after __init__.
+        self._handlers_expect_comm = {}
+
         if blocked_handlers is None:
             blocked_handlers = dask.config.get(
                 f"distributed.{type(self).__name__.lower()}.blocked-handlers", []
@@ -786,30 +761,34 @@ class Server:
                     break
 
                 result = None
-                try:
-                    if op in self.blocked_handlers:
-                        _msg = (
-                            "The '{op}' handler has been explicitly disallowed "
-                            "in {obj}, possibly due to security concerns."
+                if op in self.blocked_handlers:
+                    handler = raise_later(
+                        ValueError(
+                            f"The '{op}' handler has been explicitly disallowed in "
+                            f"in {type(self).__name__}, possibly due to security concerns."
                         )
-                        exc = ValueError(_msg.format(op=op, obj=type(self).__name__))
-                        handler = raise_later(exc)
-                    else:
-                        handler = self.handlers[op]
-                except KeyError:
-                    logger.warning(
-                        "No handler %s found in %s",
-                        op,
-                        type(self).__name__,
-                        exc_info=True,
                     )
+                    expects_comm = False
+                elif op in self.handlers:
+                    handler = self.handlers[op]
+                    # Is the first positonal parameter of handler named `comm`?
+                    try:
+                        expects_comm = self._handlers_expect_comm[op]
+                    except KeyError:
+                        params = inspect.signature(handler).parameters
+                        expects_comm = bool(params) and next(iter(params)) == "comm"
+                        self._handlers_expect_comm[op] = expects_comm
                 else:
+                    handler = None
+                    logger.warning("No handler %s found in %s", op, type(self).__name__)
+
+                if handler is not None:
                     if serializers is not None and has_keyword(handler, "serializers"):
                         msg["serializers"] = serializers  # add back in
 
                     logger.debug("Calling into handler %s", handler.__name__)
                     try:
-                        if _expects_comm(handler):
+                        if expects_comm:
                             result = handler(comm, **msg)
                         else:
                             result = handler(**msg)
