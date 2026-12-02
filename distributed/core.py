@@ -205,7 +205,7 @@ class Server:
     _startup_lock: asyncio.Lock
     __startup_exc: Exception | None
 
-    _get_handler_cache: dict[str, tuple[Callable | None, bool, bool]]
+    _get_handler_cache: dict[str, tuple[Callable, bool, bool]]
 
     def __init__(
         self,
