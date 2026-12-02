@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import gc
 import logging
 import os
 import random
@@ -1264,6 +1265,19 @@ def test_expects_comm():
     assert not _expects_comm(instance.arg_kwarg)
     assert _expects_comm(instance.comm_posarg_only)
     assert not _expects_comm(instance.comm_not_leading_position)
+
+
+def test_expects_comm_does_not_retain_handler():
+    class A:
+        def comm_arg(self, comm): ...
+
+    instance = A()
+    ref = weakref.ref(instance)
+    assert _expects_comm(instance.comm_arg)
+
+    del instance
+    gc.collect()
+    assert ref() is None
 
 
 @gen_test()

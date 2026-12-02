@@ -119,13 +119,32 @@ tick_maximum_delay = parse_timedelta(
 LOG_PDB = dask.config.get("distributed.admin.pdb-on-err")
 
 
-@functools.cache
 def _expects_comm(func: Callable) -> bool:
     """Return True if func expects a first argument named 'comm';
     False otherwise.
     """
-    params = inspect.signature(func).parameters
-    return bool(params) and next(iter(params)) == "comm"
+    if inspect.ismethod(func):
+        # A bound method's signature omits ``self``, so cache on the
+        # underlying function and record that its first parameter is bound.
+        # Caching the bound method itself would keep the Server alive forever.
+        return _expects_comm_cached(func.__func__, True)
+    if isinstance(func, types.FunctionType):
+        return _expects_comm_cached(func, False)
+    # Don't cache arbitrary callables: they can be short-lived objects such
+    # as functools.partial or closures, which would leak in the same way.
+    return _expects_comm_uncached(func, False)
+
+
+def _expects_comm_uncached(func: Callable, is_bound: bool) -> bool:
+    params = list(inspect.signature(func).parameters)
+    if is_bound:
+        return params[1:2] == ["comm"]
+    return params[:1] == ["comm"]
+
+
+@functools.cache
+def _expects_comm_cached(func: Callable, is_bound: bool) -> bool:
+    return _expects_comm_uncached(func, is_bound)
 
 
 class Server:
