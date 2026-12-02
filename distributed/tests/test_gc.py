@@ -116,6 +116,7 @@ def test_gc_diagnosis_cpu_time():
             gc.collect()
             dt = thread_time() - t1
             run_for(dt, timer=thread_time)
+
     # Less than 75% so nothing printed
     assert not sio.getvalue()
 

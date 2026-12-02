@@ -771,7 +771,7 @@ class Server:
                     expects_comm = False
                 elif op in self.handlers:
                     handler = self.handlers[op]
-                    # Is the first positonal parameter of handler named `comm`?
+                    # Is the first positional parameter of handler named `comm`?
                     try:
                         expects_comm = self._handlers_expect_comm[op]
                     except KeyError:
