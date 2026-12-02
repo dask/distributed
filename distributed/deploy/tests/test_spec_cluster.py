@@ -233,10 +233,13 @@ async def test_restart_does_not_reuse_lost_worker_timeout(monkeypatch):
             )
             cluster._update_worker_status("remove", "new")
 
-        (first_delay, first_callback, first_timer), (
-            second_delay,
-            second_callback,
-            second_timer,
+        (
+            (first_delay, first_callback, first_timer),
+            (
+                second_delay,
+                second_callback,
+                second_timer,
+            ),
         ) = scheduled
         assert first_delay == second_delay
 
