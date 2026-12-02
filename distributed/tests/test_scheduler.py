@@ -24,6 +24,7 @@ from tornado.ioloop import PeriodicCallback
 
 import dask
 from dask import bag, delayed
+from dask._task_spec import Task
 from dask.base import DaskMethodsMixin
 from dask.core import flatten
 from dask.highlevelgraph import HighLevelGraph, MaterializedLayer
@@ -53,6 +54,9 @@ from distributed.scheduler import (
     NoValidWorkerError,
     NoWorkerError,
     Scheduler,
+    TaskGroup,
+    TaskPrefix,
+    TaskState,
     WorkerState,
 )
 from distributed.utils import LoopRunner, TimeoutError, wait_for
@@ -1928,6 +1932,26 @@ async def test_fifo_submission(c, s, w):
         await asyncio.sleep(0.02)
     await wait(futures[-1])
     assert futures[10].status == "finished"
+
+
+def test_nested_submission_fifo_priority():
+    scheduler = Scheduler.__new__(Scheduler)
+    scheduler.generation = 0
+    scheduler._last_time = 0.0
+    scheduler.validate = True
+    group = TaskGroup("inc", TaskPrefix("inc"))
+    older, parent, newer, nested = [
+        TaskState(key, Task(key, inc, 1), "released", group, True)
+        for key in ("inc-older", "inc-parent", "inc-newer", "inc-nested")
+    ]
+    scheduler.tasks = {ts.key: ts for ts in (older, parent, newer, nested)}
+
+    scheduler._set_priorities({older.key: 0}, None, -10, 0, 1, {older})
+    scheduler._set_priorities({parent.key: 0}, None, -10, 0, 2, {parent})
+    scheduler._set_priorities({newer.key: 0}, None, -10, 0, 3, {newer})
+    scheduler._set_priorities({nested.key: 0}, parent.key, -10, 0, 4, {nested})
+
+    assert older.priority < nested.priority < parent.priority < newer.priority
 
 
 @gen_test()
