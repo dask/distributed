@@ -822,11 +822,8 @@ class Server:
                     )
 
     def _get_handler(self, op: str) -> tuple[Callable | None, bool, bool]:
-        """Cached helper which
-
-        - Retrieves self.handlers[op]
-        - Tests vs. blocked handlers
-        - Inspects handler signature
+        """Cached helper which retrieves self.handlers[op], tests vs. blocked handlers,
+        and inspects handler signature.
 
         Returns
         -------
@@ -842,20 +839,20 @@ class Server:
         except KeyError:
             pass
 
+        if op in self.blocked_handlers:
+            handler = raise_later(
+                ValueError(
+                    f"The '{op}' handler has been explicitly disallowed in "
+                    f"{type(self).__name__}, possibly due to security concerns."
+                )
+            )
+            return handler, False, False
+
         try:
             handler = self.handlers[op]
         except KeyError:
             logger.warning("No handler %s found in %s", op, type(self).__name__)
             return None, False, False
-
-        if op in self.blocked_handlers:
-            handler = raise_later(
-                ValueError(
-                    f"The '{op}' handler has been explicitly disallowed in "
-                    f"in {type(self).__name__}, possibly due to security concerns."
-                )
-            )
-            return handler, False, False
 
         # Is the first positional parameter of handler named `comm`?
         params = inspect.signature(handler).parameters
