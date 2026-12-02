@@ -50,7 +50,6 @@ from distributed.system_monitor import SystemMonitor
 from distributed.utils import (
     NoOpAwaitable,
     get_traceback,
-    has_keyword,
     import_file,
     iscoroutinefunction,
     offload,
@@ -163,7 +162,6 @@ class Server:
     id: str
     blocked_handlers: list[str]
     handlers: dict[str, Callable]
-    _handlers_expect_comm: dict[str, bool]
     stream_handlers: dict[str, Callable]
     listeners: list[Listener]
     counters: defaultdict[str, Counter]
@@ -206,6 +204,8 @@ class Server:
 
     _startup_lock: asyncio.Lock
     __startup_exc: Exception | None
+
+    _get_handler_cache: dict[str, tuple[Callable | None, bool, bool]]
 
     def __init__(
         self,
@@ -262,7 +262,7 @@ class Server:
         }
         self.handlers.update(handlers)
         # Cache. Don't populate now to cater for handlers injected after __init__.
-        self._handlers_expect_comm = {}
+        self._get_handler_cache = {}
 
         if blocked_handlers is None:
             blocked_handlers = dask.config.get(
@@ -760,33 +760,16 @@ class Server:
                         await comm.write("OK")
                     break
 
-                result = None
-                if op in self.blocked_handlers:
-                    handler = raise_later(
-                        ValueError(
-                            f"The '{op}' handler has been explicitly disallowed in "
-                            f"in {type(self).__name__}, possibly due to security concerns."
-                        )
-                    )
-                    expects_comm = False
-                elif op in self.handlers:
-                    handler = self.handlers[op]
-                    # Is the first positional parameter of handler named `comm`?
-                    try:
-                        expects_comm = self._handlers_expect_comm[op]
-                    except KeyError:
-                        params = inspect.signature(handler).parameters
-                        expects_comm = bool(params) and next(iter(params)) == "comm"
-                        self._handlers_expect_comm[op] = expects_comm
-                else:
-                    handler = None
-                    logger.warning("No handler %s found in %s", op, type(self).__name__)
+                handler, expects_comm, accepts_serializers = self._get_handler(op)
 
-                if handler is not None:
-                    if serializers is not None and has_keyword(handler, "serializers"):
+                if handler is None:
+                    result = None
+                else:
+                    if serializers is not None and accepts_serializers:
                         msg["serializers"] = serializers  # add back in
 
                     logger.debug("Calling into handler %s", handler.__name__)
+
                     try:
                         if expects_comm:
                             result = handler(comm, **msg)
@@ -822,7 +805,7 @@ class Server:
                         break
 
                 self._comms[comm] = None
-                msg = result = None
+                del msg, result
                 if close_desired:
                     await comm.close()
                 if comm.closed():
@@ -837,6 +820,50 @@ class Server:
                     logger.error(
                         "Failed while closing connection to %r: %s", address, e
                     )
+
+    def _get_handler(self, op: str) -> tuple[Callable | None, bool, bool]:
+        """Cached helper which
+
+        - Retrieves self.handlers[op]
+        - Tests vs. blocked handlers
+        - Inspects handler signature
+
+        Returns
+        -------
+        handler
+            Callable, or None if `op` is not in self.handlers
+        expects_comm
+            True if the first positional argument is `comm`; False otherwise
+        accepts_serializers
+            True if there is an argument named `serializers`; False otherwise
+        """
+        try:
+            return self._get_handler_cache[op]
+        except KeyError:
+            pass
+
+        try:
+            handler = self.handlers[op]
+        except KeyError:
+            logger.warning("No handler %s found in %s", op, type(self).__name__)
+            return None, False, False
+
+        if op in self.blocked_handlers:
+            handler = raise_later(
+                ValueError(
+                    f"The '{op}' handler has been explicitly disallowed in "
+                    f"in {type(self).__name__}, possibly due to security concerns."
+                )
+            )
+            return handler, False, False
+
+        # Is the first positional parameter of handler named `comm`?
+        params = inspect.signature(handler).parameters
+        expects_comm = bool(params) and next(iter(params)) == "comm"
+        # Is there a (possibly keyword and/or optional) parameter named `serializers`?
+        accepts_serializers = "serializers" in params
+        self._get_handler_cache[op] = handler, expects_comm, accepts_serializers
+        return handler, expects_comm, accepts_serializers
 
     async def handle_stream(
         self, comm: Comm, extra: dict[str, Any] | None = None
