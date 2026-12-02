@@ -89,7 +89,6 @@ def enable_gc_diagnosis_and_log(diag, level="INFO"):
             gc.enable()
 
 
-# @pytest.mark.slow
 def test_gc_diagnosis_cpu_time():
     diag = GCDiagnosis(info_over_frac=0.75)
     diag.N_SAMPLES = 3  # shorten tests
@@ -101,13 +100,14 @@ def test_gc_diagnosis_cpu_time():
         assert not sio.getvalue()
         gc.collect()
         gc.collect()
-        lines = sio.getvalue().splitlines()
-        assert len(lines) == 1
-        # Between 80% and 100%
-        assert re.match(
-            r"full garbage collections took (100|[89][0-9])% " r"CPU time recently",
-            lines[0],
-        )
+
+    lines = sio.getvalue().splitlines()
+    assert len(lines) == 1
+    # Between 80% and 100%
+    assert re.match(
+        r"full garbage collections took (100|[89][0-9])% " r"CPU time recently",
+        lines[0],
+    )
 
     with enable_gc_diagnosis_and_log(diag, level="INFO") as sio:
         # Spend half the CPU time doing full GCs
@@ -116,8 +116,9 @@ def test_gc_diagnosis_cpu_time():
             gc.collect()
             dt = thread_time() - t1
             run_for(dt, timer=thread_time)
-        # Less than 75% so nothing printed
-        assert not sio.getvalue()
+
+    # Less than 75% so nothing printed
+    assert not sio.getvalue()
 
 
 @pytest.mark.xfail(reason="flaky and re-fails on rerun")

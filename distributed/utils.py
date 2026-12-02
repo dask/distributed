@@ -44,7 +44,7 @@ from hashlib import md5
 from importlib.util import cache_from_source
 from pickle import PickleBuffer
 from time import sleep
-from types import ModuleType
+from types import FunctionType, ModuleType
 from typing import TYPE_CHECKING, ClassVar, TypeVar, cast, overload
 from typing import Any as AnyType
 
@@ -1182,8 +1182,25 @@ def reset_logger_locks():
             handler.createLock()
 
 
-@functools.lru_cache(1000)
-def has_keyword(func, keyword):
+def has_keyword(func: Callable, keyword: str) -> bool:
+    """Return True if one of func's parameters is keyword; False otherwise."""
+    if inspect.ismethod(func):
+        # Don't cache the instance
+        return _has_keyword_cached(func.__func__, keyword)
+    elif isinstance(func, FunctionType):
+        return _has_keyword_cached(func, keyword)
+    else:
+        # Don't cache arbitrary callables: they can be short-lived objects such
+        # as functools.partial or closures, which would leak in the same way.
+        return _has_keyword_uncached(func, keyword)
+
+
+def _has_keyword_uncached(func: Callable, keyword: str) -> bool:
+    return keyword in inspect.signature(func).parameters
+
+
+@functools.cache
+def _has_keyword_cached(func: Callable, keyword: str) -> bool:
     return keyword in inspect.signature(func).parameters
 
 
@@ -1393,7 +1410,7 @@ def cli_keywords(
 
     if cls or cmd:
         for k in d:
-            if not has_keyword(cls, k) and not command_has_keyword(cmd, k):
+            if not (cls and has_keyword(cls, k)) and not command_has_keyword(cmd, k):
                 if cls and cmd:
                     raise ValueError(
                         f"Neither class {typename(cls)} or module {typename(cmd)} support keyword {k}"
@@ -1897,7 +1914,7 @@ class TupleComparable:
         return self.obj < other.obj
 
 
-@functools.cache
+@functools.lru_cache(1000)
 def url_escape(url, *args, **kwargs):
     """
     Escape a URL path segment. Cache results for better performance.

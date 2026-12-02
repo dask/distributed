@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import contextvars
 import functools
+import gc
 import io
 import logging
 import multiprocessing
@@ -12,6 +13,7 @@ import socket
 import sys
 import traceback
 import warnings
+import weakref
 import xml
 from array import array
 from collections import deque
@@ -42,6 +44,7 @@ from distributed.utils import (
     get_ip_interface,
     get_mp_context,
     get_traceback,
+    has_keyword,
     is_kernel,
     is_valid_xml,
     iscoroutinefunction,
@@ -1075,3 +1078,120 @@ def test_tuple_comparable_eq(obj1, obj2, expected):
 def test_tuple_comparable_error():
     with pytest.raises(ValueError):
         TupleComparable("string")
+
+
+# %% has_keyword
+
+
+def _keyword_function(alpha, beta=None): ...
+
+
+class _KeywordMethods:
+    def method(self, alpha, beta=None): ...
+
+    @staticmethod
+    def static_method(alpha, beta=None): ...
+
+    @classmethod
+    def class_method(cls, alpha, beta=None): ...
+
+
+class _KeywordCallable:
+    """Arbitrary callable object. has_keyword inspects its __call__."""
+
+    def __call__(self, alpha, beta=None): ...
+
+
+class _KeywordClass:
+    """has_keyword inspects the constructor of a class."""
+
+    def __init__(self, alpha, beta=None): ...
+
+
+class _UnhashableKeywordCallable:
+    """has_keyword must not require its argument to be hashable. It used to be an
+    lru_cache keyed on func, which raised TypeError (compare
+    distributed.utils_test._UnhashableCallable).
+    """
+
+    __hash__ = None  # type: ignore
+
+    def __call__(self, alpha, beta=None): ...
+
+
+@pytest.mark.parametrize(
+    "func",
+    [
+        pytest.param(_keyword_function, id="function"),
+        pytest.param(lambda alpha, beta=None: None, id="lambda"),
+        pytest.param(_KeywordMethods().method, id="bound method"),
+        pytest.param(_KeywordMethods().class_method, id="classmethod"),
+        pytest.param(_KeywordMethods.static_method, id="staticmethod"),
+        pytest.param(_KeywordCallable(), id="callable instance"),
+        pytest.param(_UnhashableKeywordCallable(), id="unhashable callable instance"),
+        pytest.param(_KeywordClass, id="class"),
+        pytest.param(functools.partial(_keyword_function, alpha=1), id="partial"),
+    ],
+)
+def test_has_keyword(func):
+    assert has_keyword(func, "alpha")
+    assert has_keyword(func, "beta")
+    assert not has_keyword(func, "gamma")
+
+
+def test_has_keyword_partial_consumes_positional_argument():
+    """inspect.signature of a partial hides the parameters it already consumed."""
+    func = functools.partial(_keyword_function, 1)
+    assert not has_keyword(func, "alpha")
+    assert has_keyword(func, "beta")
+
+
+def test_has_keyword_does_not_keep_bound_method_instances_alive():
+    """has_keyword must not retain the instances of the bound methods it inspects.
+    It is called on the bound methods of short-lived Servers and Workers; caching the
+    bound method itself would keep them alive forever.
+    """
+    obj = _KeywordMethods()
+    ref = weakref.ref(obj)
+    assert has_keyword(obj.method, "alpha")
+    del obj
+    gc.collect()
+    assert ref() is None
+
+
+def test_has_keyword_does_not_cache_lambdas():
+    """lambdas may hold a reference to a frame and its local variables, so they should
+    not be cached.
+    """
+
+    class C:
+        pass
+
+    c = C()
+    ref = weakref.ref(c)
+
+    f = lambda alpha: c  # noqa: F821
+    assert has_keyword(f, "alpha")
+    del f, c
+    gc.collect()
+    assert ref() is None
+
+
+def test_has_keyword_does_not_cache_partials():
+    """Cache keys are strong references, so arbitrary callables that may be created ad
+    hoc (functools.partial, closures, objects) are never cached.
+    """
+
+    class C:
+        pass
+
+    def f(c, alpha):
+        pass
+
+    c = C()
+    ref = weakref.ref(c)
+    g = functools.partial(f, c)
+    assert has_keyword(g, "alpha")
+    del c, g
+    gc.collect()
+    assert ref() is None
