@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import sys
+import sysconfig
 import warnings
 from collections.abc import Callable, Coroutine
 from typing import Any, TypeVar
@@ -16,6 +17,14 @@ logging_names.update(logging._nameToLevel)
 LINUX = sys.platform == "linux"
 MACOS = sys.platform == "darwin"
 WINDOWS = sys.platform == "win32"
+
+#: True when running on a free-threaded (PEP 703) build of CPython, i.e. one built
+#: with ``--disable-gil``. Such a build can still run with the GIL enabled at runtime
+#: (``PYTHON_GIL=1``); this flag describes the build rather than the runtime state,
+#: as the build decides the memory allocator (mimalloc instead of pymalloc) and the
+#: size of Python objects. This is the check recommended by
+#: https://docs.python.org/3/howto/free-threading-python.html#identifying-free-threaded-python
+FREE_THREADED = bool(sysconfig.get_config_var("Py_GIL_DISABLED"))
 
 _T = TypeVar("_T")
 

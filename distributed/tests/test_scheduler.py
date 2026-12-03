@@ -41,7 +41,7 @@ from distributed import (
     wait,
 )
 from distributed.comm.addressing import parse_host_port
-from distributed.compatibility import LINUX, MACOS, WINDOWS
+from distributed.compatibility import FREE_THREADED, LINUX, MACOS, WINDOWS
 from distributed.core import ConnectionPool, Status, clean_exception, connect, rpc
 from distributed.metrics import time
 from distributed.protocol import serialize
@@ -3665,7 +3665,12 @@ async def test_memory(c, s, *nannies):
     # On MacOS and Windows, the process memory of the Python interpreter does not shrink
     # as fast as on Linux. Note that this behaviour is heavily impacted by OS tweaks,
     # meaning that what you observe on your local host may behave differently on CI.
-    if not LINUX:
+    # The same happens on Linux with free-threaded builds: they allocate all Python
+    # objects with mimalloc instead of pymalloc, and mimalloc keeps the pages of some
+    # of its heaps (and, with QSBR, delays freeing them altogether), so the RSS of the
+    # process never drops - not even with gc.collect() and MIMALLOC_PURGE_DELAY=0. See
+    # https://docs.python.org/3/howto/free-threading-python.html#mimalloc-allocator-vs-pymalloc
+    if not LINUX or FREE_THREADED:
         return
 
     print_memory_info("Before clearing memory leak")
