@@ -1,9 +1,12 @@
 from __future__ import annotations
 
 import asyncio
+import contextvars
 import os
 import sys
 import threading
+import warnings
+from collections import deque
 from functools import partial
 
 import pytest
@@ -11,6 +14,15 @@ from tornado import ioloop
 
 import dask
 
+from distributed import _warnings_context
+from distributed._warnings_context import (
+    _HANDSHAKE_KEY,
+    CONTEXT_AWARE_WARNINGS,
+    _pending_handshakes,
+    capture_warning_context,
+    warning_context_for,
+)
+from distributed.batched import BatchedSend
 from distributed.comm import (
     CommClosedError,
     connect,
@@ -96,6 +108,149 @@ async def get_comm_pair(listen_addr, listen_args=None, connect_args=None, **kwar
 
     serv_comm = await q.get()
     return (comm, serv_comm)
+
+
+@pytest.mark.skipif(
+    CONTEXT_AWARE_WARNINGS, reason="requires context-aware warnings to be disabled"
+)
+def test_capture_warning_context_disabled():
+    assert capture_warning_context() is None
+
+
+def test_clear_after_fork():
+    old_handshakes = _warnings_context._pending_handshakes
+    old_lock = _warnings_context._pending_lock
+    try:
+        _warnings_context._pending_handshakes[b"token"] = deque()
+        _warnings_context._clear_after_fork()
+        assert not _warnings_context._pending_handshakes
+        assert _warnings_context._pending_lock is not old_lock
+    finally:
+        _warnings_context._pending_handshakes = old_handshakes
+        _warnings_context._pending_lock = old_lock
+
+
+def test_set_contextvar_reset_from_different_context():
+    var = contextvars.ContextVar("test_set_contextvar")
+    token = var.set(0)
+    try:
+        cm = _warnings_context._set_contextvar(var, 1)
+        cm.__enter__()
+        assert var.get() == 1
+        contextvars.Context().run(cm.__exit__, None, None, None)
+        assert var.get() == 1
+    finally:
+        var.reset(token)
+
+
+@pytest.mark.skipif(
+    not CONTEXT_AWARE_WARNINGS, reason="requires context-aware warnings"
+)
+@gen_test()
+async def test_warning_context_handshake_remote_peer():
+    class RemoteComm:
+        def __init__(self):
+            self.sent = None
+
+        async def write(self, msg):
+            self.sent = msg
+
+        async def read(self):
+            return {"compression": None}
+
+    comm = RemoteComm()
+    assert not _pending_handshakes
+    handshake = await _warnings_context.exchange_handshake(comm, {"python": (3, 14)})
+    assert handshake == {"compression": None}
+    assert isinstance(comm.sent[_HANDSHAKE_KEY], bytes)
+    assert not _pending_handshakes
+
+
+@pytest.mark.skipif(
+    not CONTEXT_AWARE_WARNINGS, reason="requires context-aware warnings"
+)
+@pytest.mark.parametrize("addr", ["inproc://", "tcp://", "ws://127.0.0.1:0"])
+@gen_test()
+async def test_batched_warning_context(addr):
+    sender, receiver = await get_comm_pair(addr)
+    batch = BatchedSend(interval="1ms")
+    try:
+        batch.start(sender)
+        with warnings.catch_warnings(record=True, action="always") as first:
+            batch.send({"message": "first"})
+        unscoped_context = contextvars.Context().run(capture_warning_context)
+        contextvars.Context().run(batch.send, {"message": "unscoped"})
+        with warnings.catch_warnings(record=True, action="always") as last:
+            batch.send({"message": "last"})
+
+        messages = await receiver.read()
+        assert len(messages) == 3
+        for msg in (messages[0], messages[2]):
+            with warning_context_for(msg):
+                warnings.warn(msg["message"], stacklevel=1)
+        assert messages[1].warning_context is unscoped_context
+        with warning_context_for(messages[1]):
+            assert capture_warning_context() is unscoped_context
+
+        assert [str(w.message) for w in first] == ["first"]
+        assert [str(w.message) for w in last] == ["last"]
+    finally:
+        await batch.close()
+        await receiver.close()
+
+
+@pytest.mark.skipif(
+    not CONTEXT_AWARE_WARNINGS, reason="requires context-aware warnings"
+)
+@pytest.mark.parametrize("addr", ["inproc://", "tcp://", "ws://127.0.0.1:0"])
+@gen_test()
+async def test_comm_warning_context_side_channel(addr):
+    sender, receiver = await get_comm_pair(addr)
+    try:
+        assert not _pending_handshakes
+        assert _HANDSHAKE_KEY not in sender.local_info
+        assert _HANDSHAKE_KEY not in sender.remote_info
+        assert _HANDSHAKE_KEY not in receiver.local_info
+        assert _HANDSHAKE_KEY not in receiver.remote_info
+
+        # Wire byte count is unchanged when a warnings context is active.
+        nbytes_plain = await sender.write({"message": "hello"})
+        assert await receiver.read() == {"message": "hello"}
+
+        with warnings.catch_warnings(record=True, action="always") as caught:
+            write = sender.write({"message": "hello"})
+        nbytes_scoped = await write
+        assert nbytes_scoped == nbytes_plain
+
+        msg = await receiver.read()
+        with warning_context_for(msg):
+            warnings.warn(msg["message"], stacklevel=1)
+        assert [str(w.message) for w in caught] == ["hello"]
+
+        # A failed write before transmission must not desync subsequent reads.
+        if addr != "inproc://":
+
+            class Unserializable:
+                def __reduce__(self):
+                    raise TypeError("cannot serialize")
+
+            with (
+                warnings.catch_warnings(record=True, action="always") as failed,
+                pytest.raises(TypeError, match="cannot serialize"),
+            ):
+                await sender.write(
+                    {"bad": Unserializable()}, serializers=[], on_error="raise"
+                )
+            with warnings.catch_warnings(record=True, action="always") as after:
+                await sender.write({"message": "after"})
+            msg = await receiver.read()
+            with warning_context_for(msg):
+                warnings.warn(msg["message"], stacklevel=1)
+            assert not failed
+            assert [str(w.message) for w in after] == ["after"]
+    finally:
+        await sender.close()
+        await receiver.close()
 
 
 def get_tcp_comm_pair(**kwargs):
