@@ -61,17 +61,28 @@ def test_psize(tmp_path):
 
 
 def test_spillbuffer(tmp_path):
-    buf = SpillBuffer(str(tmp_path), target=300)
+    a, b, c, d = "a" * 100, "b" * 99, "c" * 98, "d" * 97
+
+    # Test assumption made by this test, mostly for non CPython implementations
+    assert 100 < sizeof(a) < 200
+
+    # sizeof() of Python strings depends on the build; notably it's 16 bytes larger in
+    # free-threaded builds, so a hardcoded target would either spill a and b together
+    # (target too small) or never spill them (target too large). Instead, compute the
+    # target from the actual sizes, so that:
+    # - a and b fit in memory together;
+    # - adding c spills a out;
+    # - c * 2 still fits in memory;
+    # - "e" * 500 is individually larger than the target, so it's spilled straight away
+    target = sizeof(a) + sizeof(b) + sizeof(c) // 2
+    assert sizeof(c * 2) < target < sizeof("e" * 500)
+
+    buf = SpillBuffer(str(tmp_path), target=target)
     # Convenience aliases
     assert buf.memory is buf.fast
     assert buf.disk is buf.slow
 
     assert_buf(buf, tmp_path, {}, {})
-
-    a, b, c, d = "a" * 100, "b" * 99, "c" * 98, "d" * 97
-
-    # Test assumption made by this test, mostly for non CPython implementations
-    assert 100 < sizeof(a) < 200
 
     buf["a"] = a
     assert_buf(buf, tmp_path, {"a": a}, {})
