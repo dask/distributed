@@ -3665,11 +3665,10 @@ async def test_memory(c, s, *nannies):
     # On MacOS and Windows, the process memory of the Python interpreter does not shrink
     # as fast as on Linux. Note that this behaviour is heavily impacted by OS tweaks,
     # meaning that what you observe on your local host may behave differently on CI.
-    # The same happens on Linux with free-threaded builds: they allocate all Python
-    # objects with mimalloc instead of pymalloc, and mimalloc keeps the pages of some
-    # of its heaps (and, with QSBR, delays freeing them altogether), so the RSS of the
-    # process never drops - not even with gc.collect() and MIMALLOC_PURGE_DELAY=0. See
-    # https://docs.python.org/3/howto/free-threading-python.html#mimalloc-allocator-vs-pymalloc
+    # Linux free-threaded builds use mimalloc, which don't guarantee to release the RAM
+    # to the OS immediately. At the moment of writing the there is an issue where not
+    # even gc.collect() and MIMALLOC_PURGE_DELAY=0 can force it
+    # (https://github.com/python/cpython/issues/158972).
     if not LINUX or FREE_THREADED:
         return
 
