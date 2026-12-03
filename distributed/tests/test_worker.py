@@ -1772,21 +1772,23 @@ async def test_heartbeat_missing_real_cluster(s, a):
 
 @pytest.mark.slow
 @gen_cluster(
-    client=True,
     nthreads=[("", 1)],
     Worker=Nanny,
     worker_kwargs={"heartbeat_interval": "1ms"},
 )
-async def test_heartbeat_missing_doesnt_restart(c, s, n):
+async def test_heartbeat_missing_doesnt_restart(s, n, monkeypatch):
     """Read: https://github.com/dask/distributed/pull/8522"""
-    old_heartbeat_handler = s.handlers["heartbeat_worker"]
-    s.handlers["heartbeat_worker"] = lambda *args, **kwargs: {"status": "missing"}
+    with monkeypatch.context() as m:
+        m.setitem(
+            s.handlers,
+            "heartbeat_worker",
+            lambda *args, **kwargs: {"status": "missing"},
+        )
+        s._get_handler_cache.clear()
+        assert n.process
+        await n.process.stopped.wait()
+        assert not s.workers
 
-    assert n.process
-    await n.process.stopped.wait()
-
-    assert not s.workers
-    s.handlers["heartbeat_worker"] = old_heartbeat_handler
     assert n.status == Status.closing_gracefully
     assert not n.process.is_alive()
 

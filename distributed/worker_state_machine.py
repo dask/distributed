@@ -22,7 +22,7 @@ from collections.abc import (
 )
 from copy import copy
 from dataclasses import dataclass, field
-from functools import lru_cache, partial, singledispatchmethod, wraps
+from functools import cache, partial, singledispatchmethod, wraps
 from itertools import chain
 from typing import TYPE_CHECKING, Any, ClassVar, Literal, TypedDict, cast
 
@@ -193,7 +193,7 @@ class RecommendationsConflict(Exception):
     """Two or more recommendations for the same task suggested different finish states"""
 
 
-@lru_cache
+@cache
 def _default_data_size() -> int:
     return parse_bytes(dask.config.get("distributed.scheduler.default-data-size"))
 
