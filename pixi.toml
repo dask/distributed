@@ -223,6 +223,31 @@ python-freethreading = "=3.14"
 [feature.py315t.dependencies]
 python-freethreading = "=3.15"
 
+
+[feature.optional-315t.dependencies]
+# Temporary cut-down replica of the `optional` feature, to be used in py315t
+numpy = "*"
+pandas = "*"
+# pyarrow = "*"  # Not available in 3.15t
+# lz4 = "*"  # Not available in 3.15t
+zstandard = "*"
+asyncssh = "*"
+bokeh = "*"
+# cytoolz = "*"  # Not available in 3.15t
+# h5py = "*"  # Not available in 3.15t
+ipywidgets = "*"
+jupyter_events = "*"
+keras = "*"
+netcdf4 = "*"
+# numba = "*"  # Not available in 3.15t
+paramiko = "*"
+prometheus_client = "*"
+requests = "*"
+# scikit-learn = "*"  # Not available in 3.15t
+# scipy = "*"  # Not available in 3.15t
+# sparse = "*"  # Depends on numba
+# setproctitle = "*"  # Not available in 3.15t
+
 [feature.nightly.dependencies]
 python = "=3.15"
 # Need nodejs to build bokeh from sources.
@@ -340,7 +365,7 @@ py313 = ["cpu", "py313", "optional", "optional-gil", "optional-problematic", "te
 py314 = ["cpu", "py314", "optional", "optional-gil", "test"]
 py315 = ["cpu", "py315", "optional", "optional-gil", "test"]
 py314t = ["cpu", "py314t", "optional", "test"]
-py315t = ["cpu", "py315t", "test"]    # Many dependencies still missing
+py315t = ["cpu", "py315t", "optional-315t", "test"]
 nightly = ["cpu", "nightly", "test"]
 cuda = ["cuda", "test"]
 lint = { features = ["cpu", "lint"], no-default-feature = true }
