@@ -3,11 +3,14 @@ from __future__ import annotations
 import asyncio
 import logging
 import sys
+import sysconfig
 import warnings
 from collections.abc import Callable, Coroutine
 from typing import Any, TypeVar
 
 __all__ = ["logging_names"]
+
+_T = TypeVar("_T")
 
 logging_names: dict[str | int, int | str] = {}
 logging_names.update(logging._levelToName)  # type: ignore
@@ -17,7 +20,14 @@ LINUX = sys.platform == "linux"
 MACOS = sys.platform == "darwin"
 WINDOWS = sys.platform == "win32"
 
-_T = TypeVar("_T")
+# True when running on a free-threaded (PEP 703) build of CPython, e.g. 3.14t, 3.15t,
+# etc. Note: the GIL may still be enabled at runtime; it may also be re-enabled halfway
+# through after importing an incompatible C extension. This flag only describes the
+# build, which decides the memory allocator (mimalloc instead of pymalloc) and the size
+# of Python objects. See
+# https://docs.python.org/3/howto/free-threading-python.html#identifying-free-threaded-python
+FREE_THREADED = bool(sysconfig.get_config_var("Py_GIL_DISABLED"))
+
 
 if sys.version_info >= (3, 12):
     asyncio_run = asyncio.run
