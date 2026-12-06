@@ -847,42 +847,70 @@ def _deserialize_memoryview(header, frames):
 #########################
 
 
+_MSGPACK_SCALAR_TYPES = frozenset({type(None), str, bool, bytes, int, float})
+_DUMPABLE_SCALAR_TYPES = _MSGPACK_SCALAR_TYPES | frozenset(
+    {Pickled, Serialize, Serialized, ToPickle}
+)
+
+
+def _is_serializable_structure(v: Any, scalar_types: frozenset[type]) -> bool:
+    if type(v) in scalar_types:
+        return True
+    if not isinstance(v, (dict, list, tuple)):
+        return False
+
+    active: set[int] = set()
+    verified: dict[int, Any] = {}
+    stack: list[tuple[int, Any, Any]] = []
+
+    def _push(obj: Any) -> bool:
+        if type(obj) in scalar_types:
+            return True
+        if isinstance(obj, dict):
+            oid = id(obj)
+            if oid in active:
+                return False
+            if oid in verified:
+                return True
+            if not all(type(k) is str for k in obj):
+                return False
+            active.add(oid)
+            stack.append((oid, obj, iter(obj.values())))
+            return True
+        if isinstance(obj, (list, tuple)):
+            oid = id(obj)
+            if oid in active:
+                return False
+            if oid in verified:
+                return True
+            active.add(oid)
+            stack.append((oid, obj, iter(obj)))
+            return True
+        return False
+
+    if not _push(v):
+        return False
+
+    while stack:
+        oid, obj, it = stack[-1]
+        try:
+            child = next(it)
+        except StopIteration:
+            stack.pop()
+            active.remove(oid)
+            verified[oid] = obj
+            continue
+        if not _push(child):
+            return False
+    return True
+
+
 def _is_msgpack_serializable(v):
-    typ = type(v)
-    return (
-        v is None
-        or typ is str
-        or typ is bool
-        or typ is bytes
-        or typ is int
-        or typ is float
-        or isinstance(v, dict)
-        and all(map(_is_msgpack_serializable, v.values()))
-        and all(type(x) is str for x in v)
-        or isinstance(v, (list, tuple))
-        and all(map(_is_msgpack_serializable, v))
-    )
+    return _is_serializable_structure(v, _MSGPACK_SCALAR_TYPES)
 
 
 def _is_dumpable(v):
-    typ = type(v)
-    return (
-        v is None
-        or typ is str
-        or typ is bool
-        or typ is bytes
-        or typ is int
-        or typ is float
-        or typ is Pickled
-        or typ is Serialize
-        or typ is Serialized
-        or typ is ToPickle
-        or isinstance(v, dict)
-        and all(map(_is_dumpable, v.values()))
-        and all(type(x) is str for x in v)
-        or isinstance(v, (list, tuple))
-        and all(map(_is_dumpable, v))
-    )
+    return _is_serializable_structure(v, _DUMPABLE_SCALAR_TYPES)
 
 
 class ObjectDictSerializer:
