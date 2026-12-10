@@ -553,7 +553,434 @@ async def test_short_tracebacks_async(c, s, a, b, method):
     """
     future = c.submit(div, 1, 0)
 
-    with pyte…2837 tokens truncated…c=False)
+    with pytest.raises(ZeroDivisionError) as e:
+        if method == "await":
+            await future
+        elif method == "result":
+            await future.result()
+        else:
+            await c.gather(future)
+
+    frames = list(traceback.walk_tb(e.value.__traceback__))
+    assert len(frames) < 4
+
+
+@gen_cluster(client=True)
+async def test_map_naming(c, s, a, b):
+    L1 = c.map(inc, range(5))
+    L2 = c.map(inc, range(5))
+
+    assert [x.key for x in L1] == [x.key for x in L2]
+
+    L3 = c.map(inc, [1, 1, 1, 1])
+    assert len({x._state for x in L3}) == 1
+
+    L4 = c.map(inc, [1, 1, 1, 1], pure=False)
+    assert len({x._state for x in L4}) == 4
+
+
+@gen_cluster(client=True)
+async def test_submit_naming(c, s, a, b):
+    a = c.submit(inc, 1)
+    b = c.submit(inc, 1)
+
+    assert a._state is b._state
+
+    c = c.submit(inc, 1, pure=False)
+    assert c.key != a.key
+
+
+@gen_cluster(client=True)
+async def test_exceptions(c, s, a, b):
+    x = c.submit(div, 1, 2)
+    result = await x
+    assert result == 1 / 2
+
+    x = c.submit(div, 1, 0)
+    with pytest.raises(ZeroDivisionError):
+        await x
+
+    x = c.submit(div, 10, 2)  # continues to operate
+    result = await x
+    assert result == 10 / 2
+
+
+@gen_cluster()
+async def test_gc(s, a, b):
+    async with Client(s.address, asynchronous=True) as c:
+        x = c.submit(inc, 10)
+        await x
+        assert s.tasks[x.key].who_has
+        x.__del__()
+        await async_poll_for(lambda: x.key not in s.tasks or not s.tasks[x.key].who_has)
+
+
+def test_thread(c):
+    x = c.submit(inc, 1)
+    assert x.result() == 2
+
+    x = c.submit(slowinc, 1, delay=0.3)
+    with pytest.raises(TimeoutError):
+        x.result(timeout="10 ms")
+    assert x.result() == 2
+
+
+def test_sync_exceptions(c):
+    x = c.submit(div, 10, 2)
+    assert x.result() == 5
+
+    y = c.submit(div, 10, 0)
+    try:
+        y.result()
+        assert False
+    except ZeroDivisionError:
+        pass
+
+    z = c.submit(div, 10, 5)
+    assert z.result() == 2
+
+
+@gen_cluster(client=True)
+async def test_gather(c, s, a, b):
+    x = c.submit(inc, 10)
+    y = c.submit(inc, x)
+
+    result = await c.gather(x)
+    assert result == 11
+    result = await c.gather([x])
+    assert result == [11]
+    result = await c.gather({"x": x, "y": [y]})
+    assert result == {"x": 11, "y": [12]}
+
+
+@gen_cluster(client=True)
+async def test_gather_mismatched_client(c, s, a, b):
+    async with Client(s.address, asynchronous=True) as c2:
+        x = c.submit(inc, 10)
+        y = c2.submit(inc, 5)
+
+        with pytest.raises(ValueError, match="Futures created by another client"):
+            await c.gather([x, y])
+
+
+@gen_cluster(client=True)
+async def test_gather_lost(c, s, a, b):
+    [x] = await c.scatter([1], workers=a.address)
+    y = c.submit(inc, 1, workers=b.address)
+
+    await a.close()
+
+    with pytest.raises(CancelledError):
+        await c.gather([x, y])
+
+
+def test_gather_sync(c):
+    x = c.submit(inc, 1)
+    assert c.gather(x) == 2
+
+    y = c.submit(div, 1, 0)
+
+    with pytest.raises(ZeroDivisionError):
+        c.gather([x, y])
+
+    [xx] = c.gather([x, y], errors="skip")
+    assert xx == 2
+
+
+@gen_cluster(client=True)
+async def test_gather_strict(c, s, a, b):
+    x = c.submit(div, 2, 1)
+    y = c.submit(div, 1, 0)
+
+    with pytest.raises(ZeroDivisionError):
+        await c.gather([x, y])
+
+    [xx] = await c.gather([x, y], errors="skip")
+    assert xx == 2
+
+
+@gen_cluster(client=True, nthreads=[("127.0.0.1", 1)])
+async def test_gather_skip(c, s, a):
+    x = c.submit(div, 1, 0, priority=10)
+    y = c.submit(slowinc, 1, delay=0.5)
+
+    with (
+        captured_logger("distributed.scheduler") as sched,
+        captured_logger("distributed.client") as client,
+    ):
+        L = await c.gather([x, y], errors="skip")
+        assert L == [2]
+
+    assert not client.getvalue()
+    assert not sched.getvalue()
+
+
+@gen_cluster(client=True)
+async def test_limit_concurrent_gathering(c, s, a, b):
+    futures = c.map(inc, range(100))
+    await c.gather(futures)
+    assert len(a.transfer_outgoing_log) + len(b.transfer_outgoing_log) < 100
+
+
+@gen_cluster(client=True)
+async def test_get(c, s, a, b):
+    future = c.get({"x": (inc, 1)}, "x", sync=False)
+    assert isinstance(future, Future)
+    result = await future
+    assert result == 2
+
+    futures = c.get({"x": (inc, 1)}, ["x"], sync=False)
+    assert isinstance(futures[0], Future)
+    result = await c.gather(futures)
+    assert result == [2]
+
+    futures = c.get({}, [], sync=False)
+    result = await c.gather(futures)
+    assert result == []
+
+    result = await c.get(
+        {("x", 1): (inc, 1), ("x", 2): (inc, ("x", 1))},
+        ("x", 2),
+        sync=False,
+    )
+    assert result == 3
+
+
+def test_get_sync(c):
+    assert c.get({"x": (inc, 1)}, "x") == 2
+
+
+def test_no_future_references(c):
+    """Test that there are neither global references to Future objects nor circular
+    references that need to be collected by gc
+    """
+    ws = weakref.WeakSet()
+    futures = c.map(inc, range(10))
+    ws.update(futures)
+    del futures
+    with profile.lock:
+        assert not list(ws)
+
+
+def test_get_sync_optimize_graph_passes_through(c):
+    bag = db.range(10, npartitions=3).map(inc)
+    dask.compute(bag.sum(), optimize_graph=False)
+
+
+@gen_cluster(client=True)
+async def test_gather_errors(c, s, a, b):
+    def f(a, b):
+        raise TypeError
+
+    def g(a, b):
+        raise AttributeError
+
+    future_f = c.submit(f, 1, 2)
+    future_g = c.submit(g, 1, 2)
+    with pytest.raises(TypeError):
+        await c.gather(future_f)
+    with pytest.raises(AttributeError):
+        await c.gather(future_g)
+
+    await a.close()
+
+
+@gen_cluster(client=True)
+async def test_wait(c, s, a, b):
+    x = c.submit(inc, 1)
+    y = c.submit(inc, 1)
+    z = c.submit(inc, 2)
+
+    done, not_done = await wait([x, y, z])
+
+    assert done == {x, y, z}
+    assert not_done == set()
+    assert x.status == y.status == "finished"
+
+
+@gen_cluster(client=True)
+async def test_wait_first_completed(c, s, a, b):
+    event = Event()
+    x = c.submit(block_on_event, event)
+    y = c.submit(block_on_event, event)
+    z = c.submit(inc, 2)
+
+    done, not_done = await wait([x, y, z], return_when="FIRST_COMPLETED")
+
+    assert done == {z}
+    assert not_done == {x, y}
+    assert z.status == "finished"
+    assert x.status == "pending"
+    assert y.status == "pending"
+    await event.set()
+
+
+@gen_cluster(client=True)
+async def test_wait_timeout(c, s, a, b):
+    future = c.submit(sleep, 0.3)
+    with pytest.raises(TimeoutError):
+        await wait(future, timeout=0.01)
+
+    # Ensure timeout can be a string
+    future = c.submit(sleep, 0.3)
+    with pytest.raises(TimeoutError):
+        await wait(future, timeout="0.01 s")
+
+
+def test_wait_sync(c):
+    x = c.submit(inc, 1)
+    y = c.submit(inc, 2)
+
+    done, not_done = wait([x, y])
+    assert done == {x, y}
+    assert not_done == set()
+    assert x.status == y.status == "finished"
+
+    future = c.submit(sleep, 0.3)
+    with pytest.raises(TimeoutError):
+        wait(future, timeout=0.01)
+
+
+def test_wait_informative_error_for_timeouts(c):
+    x = c.submit(inc, 1)
+    y = c.submit(inc, 2)
+
+    try:
+        wait(x, y)
+    except Exception as e:
+        assert "timeout" in str(e)
+        assert "list" in str(e)
+
+
+@gen_cluster(client=True)
+async def test_garbage_collection(c, s, a, b):
+    x = c.submit(inc, 1)
+    y = c.submit(inc, 1)
+
+    assert c.refcount[x.key] == 2
+    x.__del__()
+    await asyncio.sleep(0)
+    assert c.refcount[x.key] == 1
+
+    z = c.submit(inc, y)
+    y.__del__()
+    await asyncio.sleep(0)
+
+    result = await z
+    assert result == 3
+
+    ykey = y.key
+    y.__del__()
+    await asyncio.sleep(0)
+    assert ykey not in c.futures
+
+
+@gen_cluster(client=True)
+async def test_garbage_collection_with_scatter(c, s, a, b):
+    [future] = await c.scatter([1])
+    assert future.key in c.futures
+    assert future.status == "finished"
+    assert {cs.client_key for cs in s.tasks[future.key].who_wants} == {c.id}
+
+    key = future.key
+    assert c.refcount[key] == 1
+    future.__del__()
+    await asyncio.sleep(0)
+    assert c.refcount[key] == 0
+
+    while key in s.tasks and s.tasks[key].who_has:
+        await asyncio.sleep(0.1)
+
+
+@gen_cluster(client=True)
+async def test_recompute_released_key(c, s, a, b):
+    x = c.submit(inc, 100)
+    result1 = await x
+    xkey = x.key
+    del x
+    with profile.lock:
+        await asyncio.sleep(0)
+        assert c.refcount[xkey] == 0
+
+    # 1 second batching needs a second action to trigger
+    while xkey in s.tasks and s.tasks[xkey].who_has or xkey in a.data or xkey in b.data:
+        await asyncio.sleep(0.1)
+
+    x = c.submit(inc, 100)
+    assert x.key in c.futures
+    result2 = await x
+    assert result1 == result2
+
+
+@pytest.mark.slow
+@gen_cluster(client=True)
+async def test_long_tasks_dont_trigger_timeout(c, s, a, b):
+    from time import sleep
+
+    x = c.submit(sleep, 3)
+    await x
+
+
+@gen_cluster(client=True)
+async def test_tokenize_on_futures(c, s, a, b):
+    x = c.submit(inc, 1)
+    y = c.submit(inc, 1)
+    tok = tokenize(x)
+    assert tokenize(x) == tokenize(x)
+    # Tokens must be unique per instance
+    # See https://github.com/dask/distributed/issues/8561
+    assert tokenize(x) != tokenize(y)
+
+    c.futures[x.key].finish()
+
+    assert tok != tokenize(y)
+
+
+@pytest.mark.skipif(not LINUX, reason="Need 127.0.0.2 to mean localhost")
+@gen_cluster([("127.0.0.1", 1), ("127.0.0.2", 2)], client=True, config=NO_AMM)
+async def test_restrictions_submit(c, s, a, b):
+    x = c.submit(inc, 1, workers={a.ip})
+    y = c.submit(inc, x, workers={b.ip})
+    await wait([x, y])
+
+    assert s.tasks[x.key].host_restrictions == {a.ip}
+    assert x.key in a.data
+
+    assert s.tasks[y.key].host_restrictions == {b.ip}
+    assert y.key in b.data
+
+
+@gen_cluster(client=True, config=NO_AMM)
+async def test_restrictions_ip_port(c, s, a, b):
+    x = c.submit(inc, 1, workers={a.address}, key="x")
+    y = c.submit(inc, x, workers={b.address}, key="y")
+    await wait([x, y])
+
+    assert s.tasks[x.key].worker_restrictions == {a.address}
+    assert x.key in a.data
+
+    assert s.tasks[y.key].worker_restrictions == {b.address}
+    assert y.key in b.data
+
+
+@pytest.mark.skipif(not LINUX, reason="Need 127.0.0.2 to mean localhost")
+@gen_cluster([("127.0.0.1", 1), ("127.0.0.2", 2)], client=True)
+async def test_restrictions_map(c, s, a, b):
+    L = c.map(inc, range(5), workers={a.ip})
+    await wait(L)
+
+    assert set(a.data) == {x.key for x in L}
+    assert not b.data
+    for x in L:
+        assert s.tasks[x.key].host_restrictions == {a.ip}
+
+
+@pytest.mark.skipif(not LINUX, reason="Need 127.0.0.2 to mean localhost")
+@gen_cluster([("127.0.0.1", 1), ("127.0.0.2", 2)], client=True)
+async def test_restrictions_get(c, s, a, b):
+    dsk = {"x": 1, "y": (inc, "x"), "z": (inc, "y")}
+
+    futures = c.get(dsk, ["y", "z"], workers=a.ip, sync=False)
     result = await c.gather(futures)
     assert result == [2, 3]
     assert "y" in a.data
