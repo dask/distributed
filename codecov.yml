@@ -8,10 +8,10 @@ codecov:
   #
   # This number is informed by the number of builds defined by the matrices in
   # .github/workflows/tests.yml and .github/workflows/upstream.yml.
-  # At the moment of writing there are 52 CI workflows that end with
+  # At the moment of writing there are 56 CI workflows that end with
   # codecov/codecov-action; wait for 90% of them.
   notify:
-    after_n_builds: 46
+    after_n_builds: 50
 
 ignore:
   # Files that exercise GPU-only functionality or are only tested by gpuCI

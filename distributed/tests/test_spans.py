@@ -6,6 +6,7 @@ import pytest
 
 import dask
 from dask import delayed
+from dask.sizeof import sizeof
 
 import distributed
 from distributed import Client, Event, Worker, span, wait
@@ -227,7 +228,8 @@ async def test_task_groups(c, s, a, b, release, no_time_resync):
         a = a.sum()  # A TaskGroup attached directly to a non-leaf Span
         finalizer = c.compute(a)
 
-    assert await finalizer == 40
+    result = await finalizer
+    assert result == 40
     t1 = await padded_time(after=0)
 
     if release:
@@ -255,7 +257,14 @@ async def test_task_groups(c, s, a, b, release, no_time_resync):
         "add",
     }
 
-    assert root.nbytes_total == 240
+    # nbytes_total is the total size of the output of all tasks in the span:
+    # - 4 NumPy arrays of 5 int64 each (ones() + 1, then + 2) = 160 B
+    # - 2 partial sums, 1 int64 each = 16 B
+    # - the aggregate and the finalized value, both NumPy scalars.
+    # For NumPy scalars sizeof() falls back to sys.getsizeof(), i.e. the size of the
+    # Python object, which is 16 bytes larger in free-threaded builds than in the
+    # default ones, so measure it rather than hardcoding it.
+    assert root.nbytes_total == 4 * 40 + 2 * 8 + 2 * sizeof(result)
     assert root.duration > 0
     assert root.all_durations["compute"] > 0
     assert t0 < root.enqueued < root.start < root.stop < t1
