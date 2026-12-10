@@ -2070,3 +2070,88 @@ async def test_do_not_ping_pong(c, s, a):
                 await block_event.set()
     finally:
         await block_event.set()
+
+
+@pytest.mark.parametrize(
+    "resources,config",
+    [
+        (
+            {"R": 1},
+            {"distributed.scheduler.work-stealing-interval": "1000s"},
+        ),
+        (
+            None,
+            {
+                "distributed.scheduler.work-stealing-interval": "1000s",
+                "distributed.scheduler.worker-saturation": "inf",
+            },
+        ),
+    ],
+)
+def test_steal_respects_task_priority(resources, config):
+    """Work stealing should steal highest-priority pending tasks first (#8992)."""
+
+    @gen_cluster(
+        client=True,
+        nthreads=[("127.0.0.1", 1)],
+        worker_kwargs={"resources": resources} if resources else {},
+        config=config,
+    )
+    async def _test(c, s, a):
+        steal = s.extensions["stealing"]
+        ev = Event()
+
+        def block(i: int, ev: Event) -> int:
+            ev.wait()
+            return i
+
+        submit_kwargs = {"resources": resources} if resources else {}
+        expected_waiting_state = "constrained" if resources else "ready"
+
+        try:
+            blocker = c.submit(
+                block,
+                0,
+                ev,
+                key="t-blocker",
+                priority=100,
+                pure=False,
+                **submit_kwargs,
+            )
+            await wait_for_state("t-blocker", "executing", a)
+
+            futures = [
+                c.submit(
+                    block,
+                    i,
+                    ev,
+                    key=f"t-{i:02d}",
+                    priority=i,
+                    pure=False,
+                    **submit_kwargs,
+                )
+                for i in range(1, 21)
+            ]
+            for i in range(1, 21):
+                await wait_for_state(f"t-{i:02d}", expected_waiting_state, a)
+
+            async with Worker(
+                s.address,
+                nthreads=1,
+                resources=resources,
+            ) as b:
+                await async_poll_for(lambda: b.address in s.idle, timeout=5)
+                steal.balance()
+                await steal.stop()
+
+                stolen = sorted(ts.key for ts in s.workers[b.address].processing)
+                assert len(stolen) >= 4
+                expected_top = [f"t-{i:02d}" for i in range(21 - len(stolen), 21)]
+                assert stolen == expected_top
+
+                await ev.set()
+                await c.gather([blocker, *futures])
+        finally:
+            await ev.set()
+
+    _test()

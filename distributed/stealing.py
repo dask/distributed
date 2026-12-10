@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import operator
 from collections import defaultdict
 from collections.abc import Container
 from functools import partial
@@ -16,6 +17,7 @@ import dask
 from dask.typing import Key
 from dask.utils import parse_timedelta
 
+from distributed.collections import HeapSet
 from distributed.core import CommClosedError
 from distributed.diagnostics.plugin import SchedulerPlugin
 from distributed.utils import log_errors, recursive_to_dict
@@ -70,8 +72,8 @@ class InFlightInfo(TypedDict):
 
 class WorkStealing(SchedulerPlugin):
     scheduler: Scheduler
-    # {worker: ({ task states for level 0}, ..., {task states for level 14})}
-    stealable: dict[str, tuple[set[TaskState], ...]]
+    # {worker: (HeapSet[TaskState] for level 0, ..., HeapSet[TaskState] for level 14)}
+    stealable: dict[str, tuple[HeapSet[TaskState], ...]]
     # { task state: (worker, level) }
     key_stealable: dict[TaskState, tuple[str, int]]
     # (multiplier for level 0, ... multiplier for level 14)
@@ -163,7 +165,9 @@ class WorkStealing(SchedulerPlugin):
         return self.scheduler.log_event("stealing", msg)
 
     def add_worker(self, scheduler: Any = None, worker: Any = None) -> None:
-        self.stealable[worker] = tuple(set() for _ in range(15))
+        self.stealable[worker] = tuple(
+            HeapSet(key=operator.attrgetter("priority")) for _ in range(15)
+        )
 
     def remove_worker(self, scheduler: Scheduler, worker: str, **kwargs: Any) -> None:
         del self.stealable[worker]
@@ -462,7 +466,7 @@ class WorkStealing(SchedulerPlugin):
                 if not stealable or not potential_thieves:
                     continue
 
-                for ts in list(stealable):
+                for ts in stealable.sorted():
                     if not potential_thieves:
                         break
                     if (
