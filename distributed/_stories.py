@@ -49,14 +49,13 @@ def worker_story(keys_or_stimuli: Collection[Key | str], log: Iterable[tuple]) -
     -------
     story : list[str]
     """
-    return [
-        msg
-        for msg in log
-        if any(key in msg for key in keys_or_stimuli)
-        or any(
-            key in c
-            for key in keys_or_stimuli
-            for c in msg
-            if isinstance(c, (tuple, list, set))
-        )
-    ]
+    return [msg for msg in log if _worker_story_matches(keys_or_stimuli, msg)]
+
+
+def _worker_story_matches(keys_or_stimuli: Collection[Key | str], msg: tuple) -> bool:
+    return any(key in msg for key in keys_or_stimuli) or any(
+        key in c
+        for key in keys_or_stimuli
+        for c in msg
+        if isinstance(c, (tuple, list, set))
+    )
