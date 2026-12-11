@@ -4803,7 +4803,7 @@ class Scheduler(SchedulerState, ServerNode):
         # This will keep running until the worker is removed
         await self.handle_worker(comm, address)
 
-    async def add_nanny(self, comm: Comm, address: str) -> None:
+    async def add_nanny(self, comm: Comm, address: str) -> Literal[Status.dont_reply]:
         async with self._starting_nannies_cond:
             self._starting_nannies.add(address)
         try:
@@ -4817,6 +4817,9 @@ class Scheduler(SchedulerState, ServerNode):
             async with self._starting_nannies_cond:
                 self._starting_nannies.discard(address)
                 self._starting_nannies_cond.notify_all()
+        # The nanny closes the comm right after sending its final status message and
+        # never reads a reply, so don't send one (writing to the closed comm fails).
+        return Status.dont_reply
 
     def _find_lost_dependencies(
         self,
