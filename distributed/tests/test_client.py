@@ -475,6 +475,55 @@ def test_Future_release_sync(c):
 
 
 @pytest.mark.parametrize("method", ["result", "gather"])
+def test_failed_future_result_releases_unreferenced_future(c, method):
+    def result_and_forget():
+        future = c.submit(div, 1, 0)
+        return future.result() if method == "result" else c.gather([future])
+
+    try:
+        result_and_forget()
+    except ZeroDivisionError:
+        pass
+    else:
+        pytest.fail("Expected task failure")
+
+    gc.collect()
+    poll_for(lambda: not c.futures, timeout=3)
+
+
+@pytest.mark.parametrize("method", ["result", "gather"])
+def test_failed_future_result_does_not_mutate_cached_exception(c, method):
+    future = c.submit(div, 1, 0)
+    cached = future.exception()
+    original_tb = cached.__traceback__
+    for _ in range(3):
+        with pytest.raises(ZeroDivisionError):
+            if method == "result":
+                future.result()
+            else:
+                c.gather([future])
+        assert cached.__traceback__ is original_tb
+    assert future.key in c.futures
+
+
+@pytest.mark.parametrize("method", ["result", "gather"])
+def test_failed_future_result_preserves_uncopyable_exception(c, method):
+    class UncopyableError(Exception):
+        def __copy__(self):
+            raise RuntimeError("Cannot copy")
+
+    def fail():
+        raise UncopyableError("original error")
+
+    future = c.submit(fail)
+    with pytest.raises(UncopyableError, match="original error"):
+        if method == "result":
+            future.result()
+        else:
+            c.gather([future])
+
+
+@pytest.mark.parametrize("method", ["result", "gather"])
 def test_short_tracebacks(c, method):
     """
     See also
