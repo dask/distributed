@@ -40,6 +40,7 @@ from distributed import (
     get_client,
     wait,
 )
+from distributed.client import FutureCancelledError
 from distributed.comm.addressing import parse_host_port
 from distributed.compatibility import LINUX, MACOS, WINDOWS
 from distributed.core import ConnectionPool, Status, clean_exception, connect, rpc
@@ -2426,7 +2427,22 @@ async def test_idle_timeout(c, s, a, b):
     assert "ms" in logs
     assert "idle-timeout-exceeded" in logs
     assert s.idle_since > beginning
+    await async_poll_for(future.cancelled, timeout=5)
+    with pytest.raises(FutureCancelledError) as exc:
+        await future
+    assert exc.value.reason == "idle-timeout-exceeded"
     pc.stop()
+
+
+@gen_cluster(client=True, nthreads=[])
+async def test_close_with_blocked_client_stream(c, s):
+    future = c.submit(inc, 1)
+    with freeze_batched_send(s.client_comms[c.id]):
+        await s.close(timeout=0.05, reason="test-shutdown")
+
+    with pytest.raises(FutureCancelledError) as exc:
+        await future
+    assert exc.value.reason == "scheduler-connection-lost"
 
 
 @gen_cluster(client=True)
