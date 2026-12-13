@@ -89,6 +89,7 @@ def load_cluster_dump(url: str, **kwargs: Any) -> dict:
     state : dict
         The cluster state at the time of the dump.
     """
+    reader: Callable[[Any], Any]
     if url.endswith(".msgpack.gz"):
         mode = "rb"
         # Task group names can be ints, e.g. for the key ``(0, 1)``
