@@ -35,6 +35,7 @@ from distributed.comm import (
     resolve_address,
     unparse_host_port,
 )
+from distributed.comm.addressing import address_from_user_args
 from distributed.comm.registry import backends, get_backend
 from distributed.comm.tcp import get_stream_address
 from distributed.compatibility import asyncio_run
@@ -360,6 +361,21 @@ def test_get_local_address_for(tcp):
     inproc_res = f(inproc_arg)
     assert inproc_res.startswith("inproc://")
     assert inproc_res != inproc_arg
+
+
+@pytest.mark.parametrize("protocol", ["inproc", "inproc://"])
+def test_address_from_user_args_inproc(protocol):
+    assert address_from_user_args(protocol=protocol) == "inproc://"
+    # A falsy port (e.g. LocalCluster's default scheduler_port=0) is accepted
+    assert address_from_user_args(protocol=protocol, port=0) == "inproc://"
+
+
+@pytest.mark.parametrize(
+    "kwargs", [{"host": "localhost"}, {"port": 8786}, {"interface": "lo"}]
+)
+def test_address_from_user_args_inproc_rejects_host_port_interface(kwargs):
+    with pytest.raises(ValueError, match="inproc protocol"):
+        address_from_user_args(protocol="inproc", **kwargs)
 
 
 #

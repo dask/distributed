@@ -226,8 +226,8 @@ def addresses_from_user_args(  # type: ignore[no-untyped-def]
 
     Examples
     --------
-    >>> addresses_from_user_args(host="127.0.0.1", protocol=["inproc", "tcp"])
-    ["inproc://127.0.0.1:", "tcp://127.0.0.1:"]
+    >>> addresses_from_user_args(host="127.0.0.1", protocol=["tls", "tcp"])
+    ['tls://127.0.0.1:0', 'tcp://127.0.0.1:0']
     """
 
     def listify(obj):
@@ -274,7 +274,7 @@ def address_from_user_args(  # type: ignore[no-untyped-def]
     if protocol and protocol.endswith("://"):
         protocol, _, _ = protocol.rpartition("://")
 
-    if protocol == "inplace":
+    if protocol == "inproc":
         if host or port or interface:
             raise ValueError(
                 "Can not specify inproc protocol and host or port or interface"
