@@ -621,6 +621,23 @@ async def test_worker_actor_handle_is_weakref(c, s, a, b):
         assert time() < start + 30
 
 
+def test_actor_without_default_client():
+    # https://github.com/dask/distributed/issues/6477
+    with cluster() as (s, [a, b]), Client(s["address"], set_as_default=False) as c:
+        future = c.submit(Counter, actor=True)
+        counter = future.result()
+
+        with pytest.raises(ValueError, match="as_current"):
+            counter.increment()
+        with pytest.raises(ValueError, match="as_current"):
+            counter.n
+        assert not hasattr(counter, "missing")
+
+        with c.as_current():
+            assert counter.increment().result() == 1
+            assert counter.n == 1
+
+
 def test_worker_actor_handle_is_weakref_sync(client):
     workers = list(client.run(lambda: None))
     counter = client.submit(Counter, actor=True, workers=[workers[0]])
