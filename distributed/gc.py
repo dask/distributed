@@ -11,11 +11,12 @@ import psutil
 
 from dask.utils import format_bytes
 
-from distributed.metrics import thread_time
+from distributed.metrics import monotonic, thread_time
 from distributed.utils import RateLimiterFilter
 
-logger = _logger = logging.getLogger(__name__)
-logger.addFilter(RateLimiterFilter("full garbage collections took", rate="60s"))
+logger = logging.getLogger(__name__)
+logger.addFilter(RateLimiterFilter(".*full garbage collections took", rate="60s"))
+logger.addFilter(RateLimiterFilter(".*throttling until", rate="5s"))
 
 
 class ThrottledGC:
@@ -32,44 +33,47 @@ class ThrottledGC:
     lasts too long.
     """
 
-    def __init__(self, max_in_gc_frac=0.05, warn_if_longer=1, logger=None):
+    max_in_gc_frac: float
+    warn_if_longer: float
+    _last_collect: float
+    _last_gc_duration: float
+
+    def __init__(self, max_in_gc_frac=0.1, warn_if_longer=1):
+        assert 0 < max_in_gc_frac <= 1
         self.max_in_gc_frac = max_in_gc_frac
         self.warn_if_longer = warn_if_longer
-        self.last_collect = thread_time()
-        self.last_gc_duration = 0
-        self.logger = logger if logger is not None else _logger
+        self._last_collect = monotonic()
+        self._last_gc_duration = 0
 
     def collect(self):
-        # In case of non-monotonicity in the clock, assume that any Python
-        # operation lasts at least 1e-6 second.
-        MIN_RUNTIME = 1e-6
-
-        collect_start = thread_time()
-        elapsed = max(collect_start - self.last_collect, MIN_RUNTIME)
-        if self.last_gc_duration / elapsed < self.max_in_gc_frac:
-            self.logger.debug(
+        collect_start = monotonic()
+        elapsed = collect_start - self._last_collect
+        assert elapsed >= 0, "monotonic clock is non-monotonic"
+        next_collect = self._last_gc_duration / self.max_in_gc_frac
+        if next_collect < elapsed:
+            logger.debug(
                 "Calling gc.collect(). %0.3fs elapsed since previous call.", elapsed
             )
+
             gc.collect()
-            self.last_collect = collect_start
-            self.last_gc_duration = max(thread_time() - collect_start, MIN_RUNTIME)
-            if self.last_gc_duration > self.warn_if_longer:
-                self.logger.warning(
-                    "gc.collect() took %0.3fs. This is usually"
-                    " a sign that some tasks handle too"
-                    " many Python objects at the same time."
-                    " Rechunking the work into smaller tasks"
-                    " might help.",
-                    self.last_gc_duration,
-                )
-            else:
-                self.logger.debug("gc.collect() took %0.3fs", self.last_gc_duration)
+
+            self._last_collect = collect_start
+            self._last_gc_duration = monotonic() - collect_start
+            assert self._last_gc_duration >= 0, "monotonic clock is non-monotonic"
+            logfn = (
+                logger.warning
+                if self._last_gc_duration > self.warn_if_longer
+                else logger.debug
+            )
+            logfn("gc.collect() took %0.3fs", self._last_gc_duration)
+
         else:
-            self.logger.debug(
-                "gc.collect() lasts %0.3fs but only %0.3fs "
-                "elapsed since last call: throttling.",
-                self.last_gc_duration,
+            logger.debug(
+                "gc.collect() last took %0.3fs but only %0.3fs "
+                "elapsed since last call; throttling until %0.3fs",
+                self._last_gc_duration,
                 elapsed,
+                next_collect,
             )
 
 

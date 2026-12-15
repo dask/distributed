@@ -181,7 +181,7 @@ class WorkerMemoryManager:
             )
             worker.periodic_callbacks["memory_monitor"] = pc
 
-        self._throttled_gc = ThrottledGC(logger=worker_logger)
+        self._throttled_gc = ThrottledGC()
 
     @log_errors
     async def memory_monitor(self, worker: Worker) -> None:
