@@ -4,6 +4,7 @@ import codecs
 import importlib
 import traceback
 from array import array
+from collections.abc import Callable
 from enum import Enum
 from functools import partial
 from pickle import PickleBuffer
@@ -194,11 +195,13 @@ def serialization_error_loads(header, frames):
     raise TypeError(msg)
 
 
-families: dict[str, tuple[Any, Any, bool]] = {}
+families: dict[str, tuple[Callable | None, Callable, bool]] = {}
 
 
-def register_serialization_family(name, dumps, loads):
-    families[name] = (dumps, loads, dumps and has_keyword(dumps, "context"))
+def register_serialization_family(
+    name: str, dumps: Callable | None, loads: Callable
+) -> None:
+    families[name] = (dumps, loads, dumps is not None and has_keyword(dumps, "context"))
 
 
 register_serialization_family("dask", dask_dumps, dask_loads)
@@ -361,6 +364,7 @@ def serialize(  # type: ignore[no-untyped-def]
 
     for name in serializers:
         dumps, _, wants_context = families[name]
+        assert dumps is not None
         try:
             header, frames = dumps(x, context=context) if wants_context else dumps(x)
             header["serializer"] = name
@@ -447,7 +451,8 @@ def deserialize(header, frames, deserializers=None):
             f"Data serialized with {name} but only able to deserialize "
             f"data with {list(deserializers)!s}"
         )
-    dumps, loads, wants_context = families[name]
+    _, loads, _ = families[name]
+    assert loads is not None
     return loads(header, frames)
 
 
