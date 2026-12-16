@@ -21,7 +21,7 @@ import dask
 from dask.utils import tmpfile
 
 from distributed import Nanny, Scheduler, Worker, profile, rpc, wait, worker
-from distributed.compatibility import LINUX, WINDOWS
+from distributed.compatibility import FREE_THREADED, LINUX, WINDOWS
 from distributed.core import CommClosedError, Status
 from distributed.diagnostics import SchedulerPlugin
 from distributed.diagnostics.plugin import NannyPlugin, WorkerPlugin
@@ -805,6 +805,9 @@ async def test_scheduler_crash_doesnt_restart(s, a):
 
 @pytest.mark.slow
 @pytest.mark.skipif(not LINUX, reason="Requires GNU libc")
+# Note: This test passes in 3.14t, but not in 3.15t, because in 3.14t NumPy buffers
+# don't use mimalloc yet (python/cpython#144916)
+@pytest.mark.skipif(FREE_THREADED, reason="Variable not used by mimalloc")
 @gen_cluster(
     client=True,
     Worker=Nanny,
