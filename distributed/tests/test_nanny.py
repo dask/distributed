@@ -21,6 +21,7 @@ import dask
 from dask.utils import tmpfile
 
 from distributed import Nanny, Scheduler, Worker, profile, rpc, wait, worker
+from distributed.comm import connect
 from distributed.compatibility import LINUX, WINDOWS
 from distributed.core import CommClosedError, Status
 from distributed.diagnostics import SchedulerPlugin
@@ -28,7 +29,7 @@ from distributed.diagnostics.plugin import NannyPlugin, WorkerPlugin
 from distributed.metrics import time
 from distributed.nanny import WorkerProcess
 from distributed.protocol.pickle import dumps
-from distributed.utils import TimeoutError, get_mp_context, parse_ports
+from distributed.utils import TimeoutError, get_mp_context, parse_ports, wait_for
 from distributed.utils_test import (
     BlockedInstantiateNanny,
     async_poll_for,
@@ -1005,3 +1006,20 @@ async def test_nanny_plugin_register_nanny_killed(c, s, restart):
     finally:
         proc.kill()
     assert await register == {}
+
+
+@gen_cluster(nthreads=[])
+async def test_register_nanny_no_reply(s):
+    """The nanny closes the registration comm right after sending its final status, so
+    the scheduler must not write a reply to it. Writing to the closed comm used to fail
+    with a broken pipe, which, with TLS, could break other connections (GH#9052)."""
+    comm = await connect(s.address)
+    try:
+        await comm.write({"op": "register_nanny", "address": "tcp://127.0.0.1:12345"})
+        msg = await comm.read()
+        assert msg["status"] == "OK"
+        await comm.write({"status": "ok"})
+        with pytest.raises((TimeoutError, CommClosedError)):
+            await wait_for(comm.read(), timeout=0.5)
+    finally:
+        await comm.close()
