@@ -17,6 +17,7 @@ from tornado.httpclient import AsyncHTTPClient, HTTPRequest
 
 import dask
 from dask.core import flatten
+from dask.sizeof import sizeof
 
 from distributed import Event
 from distributed.client import wait
@@ -363,13 +364,20 @@ async def test_WorkersMemory(c, s, a, b):
 @gen_cluster(
     client=True,
     config={
-        "distributed.worker.memory.target": 0.7,
+        # Spill target of each worker: 200 * 0.5 = 100 bytes. See below.
+        "distributed.worker.memory.target": 0.5,
         "distributed.worker.memory.spill": False,
         "distributed.worker.memory.pause": False,
     },
-    worker_kwargs={"memory_limit": 100},
+    worker_kwargs={"memory_limit": 200},
 )
 async def test_FinePerformanceMetrics(c, s, a, b):
+    # x-0 and x-1 must fit in memory at the same time, while w is individually larger
+    # than the spill target (memory_limit * target = 100 bytes) and thus spills
+    # straight to disk. sizeof() of Python objects depends on the build - notably,
+    # free-threading adds 16 bytes to every object - so spell the assumptions out.
+    assert 2 * sizeof(1) < 200 * 0.5 < sizeof("x" * 75)
+
     cl = FinePerformanceMetrics(s)
 
     # Test with no metrics
