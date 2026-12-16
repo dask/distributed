@@ -227,7 +227,7 @@ python-freethreading = "=3.15"
 [feature.optional-315t.dependencies]
 # Temporary cut-down replica of the `optional` feature, to be used in py315t
 numpy = "*"
-pandas = "*"
+# pandas = "*"  # Not supported without pyarrow
 # pyarrow = "*"  # Not available in 3.15t
 # lz4 = "*"  # Not available in 3.15t
 zstandard = "*"
