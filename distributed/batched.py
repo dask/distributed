@@ -16,6 +16,7 @@ from distributed._warnings_context import (
     capture_warning_context,
     use_batched_warning_contexts,
 )
+from distributed.comm import Comm
 from distributed.core import CommClosedError
 from distributed.metrics import time
 
@@ -47,7 +48,12 @@ class BatchedSend:
 
     # XXX why doesn't BatchedSend follow either the IOStream or Comm API?
 
-    def __init__(self, interval, loop=None, serializers=None):
+    def __init__(
+        self,
+        interval: float | str,
+        loop: IOLoop | None = None,
+        serializers: list[str] | None = None,
+    ):
         # XXX is the loop arg useful?
         self.loop = loop or IOLoop.current()
         self.interval = parse_timedelta(interval, default="ms")
@@ -56,12 +62,12 @@ class BatchedSend:
         self.please_stop = False
         self.buffer: list[Any] = []
         self._warning_contexts: list[object | None] = []
-        self.comm = None
+        self.comm: Comm | None = None
         self.message_count = 0
         self.batch_count = 0
         self.byte_count = 0
-        self.next_deadline = None
-        self.recent_message_log = deque(
+        self.next_deadline: float | None = None
+        self.recent_message_log: deque[Any] = deque(
             maxlen=dask.config.get("distributed.admin.low-level-log-length")
         )
         self.serializers = serializers
