@@ -26,7 +26,8 @@ class ThrottledGC:
     countermeasure to e.g.: https://github.com/dask/zict/issues/19
 
     collect() does nothing when repeated calls are so costly and so frequent
-    that the thread would spend more than max_in_gc_frac doing GC.
+    that they would take up more than max_in_gc_frac of the wall-clock time
+    elapsed since the previous call.
 
     warn_if_longer is a duration in seconds (1s by default) that can be used
     to log a warning level message whenever an actual call to gc.collect()
