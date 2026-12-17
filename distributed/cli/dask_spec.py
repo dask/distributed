@@ -15,7 +15,9 @@ from distributed.deploy.spec import init_spec
 
 @click.command(name="spec", context_settings={"ignore_unknown_options": True})
 @click.argument("args", nargs=-1)
-@click.option("--spec", type=str, default="", help="")
+@click.option(
+    "--spec", type=str, default="", help="JSON spec, or - to read from stdin."
+)
 @click.option("--spec-file", type=str, default=None, help="")
 @click.version_option()
 def main(args: list, spec: str, spec_file: str) -> None:
@@ -30,7 +32,7 @@ def main(args: list, spec: str, spec_file: str) -> None:
             _spec.update(yaml.safe_load(f))
 
     if spec:
-        _spec.update(json.loads(spec))
+        _spec.update(json.load(sys.stdin) if spec == "-" else json.loads(spec))
 
     if "cls" in _spec:  # single worker spec
         _spec = {_spec["opts"].get("name", 0): _spec}

@@ -83,7 +83,7 @@ async def test_n_workers():
 
 
 @gen_test()
-async def test_keywords():
+async def test_keywords(tmp_path):
     async with (
         SSHCluster(
             ["127.0.0.1"] * 3,
@@ -92,6 +92,7 @@ async def test_keywords():
             worker_options={
                 "nthreads": 2,
                 "memory_limit": "2 GiB",
+                "local_directory": str(tmp_path / "worker's directory"),
                 "death_timeout": "5s",
             },
             scheduler_options={"idle_timeout": "10s"},
