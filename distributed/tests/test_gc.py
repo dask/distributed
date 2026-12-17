@@ -3,7 +3,6 @@ from __future__ import annotations
 import contextlib
 import gc
 import itertools
-import logging
 import random
 import re
 
@@ -37,6 +36,20 @@ class FakeGC:
     def collect(self):
         self.calls += 1
         self.clock.now += self.duration
+
+
+class FakeLogger:
+    def __init__(self):
+        self.records = []
+
+    def _log(self, level, msg, *args):
+        self.records.append((level, msg % args if args else msg))
+
+    def debug(self, msg, *args):
+        self._log("DEBUG", msg, *args)
+
+    def warning(self, msg, *args):
+        self._log("WARNING", msg, *args)
 
 
 def make_throttled_gc(
@@ -117,36 +130,28 @@ def test_throttled_gc_threshold_updates_after_each_collection(monkeypatch):
     assert fake_gc.calls == 3
 
 
-def test_throttled_gc_warn_if_longer(monkeypatch, caplog):
+def test_throttled_gc_warn_if_longer(monkeypatch):
     tgc, clock, fake_gc = make_throttled_gc(
         monkeypatch, gc_duration=1.0, warn_if_longer=1.0
     )
-    clock.now = 10.0
-    with caplog.at_level(logging.DEBUG, logger="distributed.gc"):
-        tgc.collect()
-    records = [
-        r
-        for r in caplog.records
-        if r.name == "distributed.gc" and r.getMessage().startswith("gc.collect() took")
-    ]
-    assert len(records) == 1
-    # warn_if_longer is a strict threshold
-    assert records[0].levelno == logging.DEBUG
-    assert records[0].getMessage() == "gc.collect() took 1.000s"
+    fake_logger = FakeLogger()
+    monkeypatch.setattr(dgc, "logger", fake_logger)
 
-    caplog.clear()
+    clock.now = 10.0
+    tgc.collect()
+    records = [
+        rec for rec in fake_logger.records if rec[1].startswith("gc.collect() took")
+    ]
+    assert records == [("DEBUG", "gc.collect() took 1.000s")]
+
+    fake_logger.records.clear()
     clock.now = 30.0
     fake_gc.duration = 1.5
-    with caplog.at_level(logging.DEBUG, logger="distributed.gc"):
-        tgc.collect()
+    tgc.collect()
     records = [
-        r
-        for r in caplog.records
-        if r.name == "distributed.gc" and r.getMessage().startswith("gc.collect() took")
+        rec for rec in fake_logger.records if rec[1].startswith("gc.collect() took")
     ]
-    assert len(records) == 1
-    assert records[0].levelno == logging.WARNING
-    assert records[0].getMessage() == "gc.collect() took 1.500s"
+    assert records == [("WARNING", "gc.collect() took 1.500s")]
 
 
 def test_throttled_gc_non_monotonic_clock(monkeypatch):
