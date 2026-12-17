@@ -3,7 +3,7 @@ from __future__ import annotations
 import contextlib
 import logging
 from collections import deque
-from typing import Any
+from typing import Any, Literal
 
 from tornado import gen, locks
 from tornado.ioloop import IOLoop
@@ -16,6 +16,7 @@ from distributed._warnings_context import (
     capture_warning_context,
     use_batched_warning_contexts,
 )
+from distributed.comm import Comm
 from distributed.core import CommClosedError
 from distributed.metrics import time
 
@@ -47,15 +48,36 @@ class BatchedSend:
 
     # XXX why doesn't BatchedSend follow either the IOStream or Comm API?
 
-    def __init__(self, interval, loop=None, serializers=None):
+    loop: IOLoop
+    interval: float
+    waker: locks.Event
+    stopped: locks.Event
+    please_stop: bool
+    buffer: list[Any]
+    _warning_contexts: list[object | None]
+    comm: Comm | None
+    message_count: int
+    batch_count: int
+    byte_count: int
+    _consecutive_failures: int
+    next_deadline: float | None
+    recent_message_log: deque[list[Any] | Literal["large-message"]]
+    serializers: list[str] | None
+
+    def __init__(
+        self,
+        interval: float | str,
+        loop: IOLoop | None = None,
+        serializers: list[str] | None = None,
+    ):
         # XXX is the loop arg useful?
         self.loop = loop or IOLoop.current()
         self.interval = parse_timedelta(interval, default="ms")
         self.waker = locks.Event()
         self.stopped = locks.Event()
         self.please_stop = False
-        self.buffer: list[Any] = []
-        self._warning_contexts: list[object | None] = []
+        self.buffer = []
+        self._warning_contexts = []
         self.comm = None
         self.message_count = 0
         self.batch_count = 0
