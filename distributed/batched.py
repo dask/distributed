@@ -3,7 +3,7 @@ from __future__ import annotations
 import contextlib
 import logging
 from collections import deque
-from typing import Any
+from typing import Any, Literal
 
 from tornado import gen, locks
 from tornado.ioloop import IOLoop
@@ -48,6 +48,22 @@ class BatchedSend:
 
     # XXX why doesn't BatchedSend follow either the IOStream or Comm API?
 
+    loop: IOLoop
+    interval: float
+    waker: locks.Event
+    stopped: locks.Event
+    please_stop: bool
+    buffer: list[Any]
+    _warning_contexts: list[object | None]
+    comm: Comm | None
+    message_count: int
+    batch_count: int
+    byte_count: int
+    _consecutive_failures: int
+    next_deadline: float | None
+    recent_message_log: deque[list[Any] | Literal["large-message"]]
+    serializers: list[str] | None
+
     def __init__(
         self,
         interval: float | str,
@@ -60,14 +76,14 @@ class BatchedSend:
         self.waker = locks.Event()
         self.stopped = locks.Event()
         self.please_stop = False
-        self.buffer: list[Any] = []
-        self._warning_contexts: list[object | None] = []
-        self.comm: Comm | None = None
+        self.buffer = []
+        self._warning_contexts = []
+        self.comm = None
         self.message_count = 0
         self.batch_count = 0
         self.byte_count = 0
-        self.next_deadline: float | None = None
-        self.recent_message_log: deque[Any] = deque(
+        self.next_deadline = None
+        self.recent_message_log = deque(
             maxlen=dask.config.get("distributed.admin.low-level-log-length")
         )
         self.serializers = serializers
