@@ -166,6 +166,7 @@ class SystemMonitor:
 
         if self.monitor_net_io:
             net_ioc = psutil.net_io_counters()
+            assert net_ioc is not None
             last = self._last_net_io_counters
             result["host_net_io.read_bps"] = (
                 net_ioc.bytes_recv - last.bytes_recv
