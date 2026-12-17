@@ -104,6 +104,7 @@ async def test_keywords(tmp_path):
                 lambda dask_scheduler: dask_scheduler.idle_timeout
             )
         ) == 10
+        await client.wait_for_workers(2)
         # scheduler_info() carries no per-worker detail for async clients
         d = (await client.scheduler.identity(n_workers=-1))["workers"]
         assert d
