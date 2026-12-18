@@ -9322,10 +9322,11 @@ class WorkerStatusPlugin(SchedulerPlugin):
     This is used in cluster managers to keep updated about the status of the scheduler.
     """
 
-    name: ClassVar[str] = "worker-status"
+    name: str
     bcomm: BatchedSend
 
     def __init__(self, scheduler: Scheduler, comm: Comm):
+        self.name = f"worker-status-{uuid.uuid4()}"
         self.bcomm = BatchedSend(interval="5ms")
         self.bcomm.start(comm)
         scheduler.add_plugin(self)
