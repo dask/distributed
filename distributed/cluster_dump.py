@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 from collections import defaultdict
 from collections.abc import Awaitable, Callable, Collection, Mapping
+from functools import partial
 from pathlib import Path
 from typing import IO, Any, Literal
 
@@ -88,9 +89,11 @@ def load_cluster_dump(url: str, **kwargs: Any) -> dict:
     state : dict
         The cluster state at the time of the dump.
     """
+    reader: Callable[[Any], Any]
     if url.endswith(".msgpack.gz"):
         mode = "rb"
-        reader = msgpack.unpack
+        # Task group names can be ints, e.g. for the key ``(0, 1)``
+        reader = partial(msgpack.unpack, strict_map_key=False)
     elif url.endswith(".yaml"):
         import yaml
 
