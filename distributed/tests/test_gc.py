@@ -8,7 +8,7 @@ import re
 
 import pytest
 
-import distributed.gc as dgc
+import distributed.gc
 from distributed.gc import (
     FractionalTimer,
     GCDiagnosis,
@@ -28,7 +28,7 @@ class FakeClock:
 
 
 class FakeGC:
-    def __init__(self, clock, duration=0.0):
+    def __init__(self, clock: FakeClock, duration: float = 0.0):
         self.clock = clock
         self.duration = duration
         self.calls = 0
@@ -57,8 +57,8 @@ def make_throttled_gc(
 ):
     clock = FakeClock()
     fake_gc = FakeGC(clock, gc_duration)
-    monkeypatch.setattr(dgc, "monotonic", clock)
-    monkeypatch.setattr(dgc, "gc", fake_gc)
+    monkeypatch.setattr(distributed.gc, "monotonic", clock)
+    monkeypatch.setattr(distributed.gc, "gc", fake_gc)
     tgc = ThrottledGC(max_in_gc_frac=max_in_gc_frac, warn_if_longer=warn_if_longer)
     return tgc, clock, fake_gc
 
@@ -135,7 +135,7 @@ def test_throttled_gc_warn_if_longer(monkeypatch):
         monkeypatch, gc_duration=1.0, warn_if_longer=1.0
     )
     fake_logger = FakeLogger()
-    monkeypatch.setattr(dgc, "logger", fake_logger)
+    monkeypatch.setattr(distributed.gc, "logger", fake_logger)
 
     clock.now = 10.0
     tgc.collect()
