@@ -2958,6 +2958,62 @@ async def test_worker_status_sync(s, a):
     ]
 
 
+@gen_cluster(nthreads=[])
+async def test_status_change_while_closing(s):
+    teardown_started = asyncio.Event()
+    teardown_proceed = asyncio.Event()
+
+    class BlockTeardown(WorkerPlugin):
+        async def teardown(self, worker):
+            teardown_started.set()
+            await teardown_proceed.wait()
+
+    async with Worker(s.address, plugins={BlockTeardown()}) as w:
+        ws = s.workers[w.address]
+        close_task = asyncio.create_task(w.close())
+        duplicate_close = None
+        try:
+            await teardown_started.wait()
+            assert w.status == Status.closing
+            await async_poll_for(lambda: ws.status == Status.closing)
+
+            # Simulate an out-of-sync scheduler sending a late status update, e.g.
+            # Scheduler.retire_workers aborting a retirement and reverting
+            # closing_gracefully -> running. The worker must not resurrect and must
+            # reiterate closing to restore sync on the scheduler.
+            s.handle_worker_status_change(
+                Status.closing_gracefully, ws, stimulus_id="stale-retire"
+            )
+            assert ws.status == Status.closing_gracefully
+            s.stream_comms[w.address].send(
+                {
+                    "op": "worker-status-change",
+                    "status": "running",
+                    "stimulus_id": "stale-status-change",
+                }
+            )
+            await async_poll_for(lambda: ws.status == Status.closing)
+            assert w.status == Status.closing
+
+            # A concurrent close must wait for the first one instead of tearing down
+            # the executors a second time.
+            duplicate_close = asyncio.create_task(w.close(reason="duplicate-close"))
+            await asyncio.sleep(0.01)
+            assert not duplicate_close.done()
+        finally:
+            teardown_proceed.set()
+            await close_task
+            if duplicate_close is not None:
+                await duplicate_close
+
+        assert close_task.result() == "OK"
+        assert duplicate_close.result() is None
+        assert w.status == Status.closed
+
+        w.handle_worker_status_change(status="running", stimulus_id="after-closed")
+        assert w.status == Status.closed
+
+
 @gen_cluster(client=True)
 async def test_log_remove_worker(c, s, a, b):
     # Computed task
