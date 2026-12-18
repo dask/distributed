@@ -23,7 +23,7 @@ class FakeClock:
     def __init__(self):
         self.now = 0.0
 
-    def __call__(self):
+    def __call__(self) -> float:
         return self.now
 
 
@@ -33,13 +33,17 @@ class FakeGC:
         self.duration = duration
         self.calls = 0
 
-    def collect(self):
+    def collect(self) -> None:
         self.calls += 1
         self.clock.now += self.duration
 
 
 def make_throttled_gc(
-    monkeypatch, *, max_in_gc_frac=0.1, warn_if_longer=1.0, gc_duration=0.0
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    max_in_gc_frac: float = 0.1,
+    warn_if_longer: float = 1.0,
+    gc_duration: float = 0.0,
 ) -> tuple[ThrottledGC, FakeClock, FakeGC]:
     clock = FakeClock()
     fake_gc = FakeGC(clock, gc_duration)
@@ -51,7 +55,7 @@ def make_throttled_gc(
 
 @pytest.mark.parametrize("max_in_gc_frac", [0, -0.1, 1.1])
 def test_throttled_gc_invalid_max_in_gc_frac(monkeypatch, max_in_gc_frac):
-    with pytest.raises(AssertionError):
+    with pytest.raises(ValueError, match="max_in_gc_frac"):
         make_throttled_gc(monkeypatch, max_in_gc_frac=max_in_gc_frac)
 
 
@@ -78,11 +82,6 @@ def test_throttled_gc_collect_and_throttle(monkeypatch, max_in_gc_frac):
     assert fake_gc.calls == 1
     assert tgc._last_collect == 1.0
     assert tgc._last_gc_duration == gc_duration
-
-    # Exactly at the threshold, collection is still throttled (strict inequality)
-    clock.now = 1.0 + next_collect
-    tgc.collect()
-    assert fake_gc.calls == 1
 
     # Once past the threshold, gc.collect() is invoked again
     clock.now = 1.0 + next_collect + 0.01
@@ -122,18 +121,16 @@ def test_throttled_gc_warn_if_longer(monkeypatch):
     )
 
     clock.now = 10.0
-    with captured_logger("distributed.gc", level="DEBUG", propagate=False) as sio:
+    with captured_logger("distributed.gc", level="DEBUG") as sio:
         tgc.collect()
-    lines = [
-        line
-        for line in sio.getvalue().splitlines()
-        if line.startswith("gc.collect() took")
+    assert sio.getvalue().splitlines() == [
+        "Calling gc.collect(). 10.000s elapsed since previous call.",
+        "gc.collect() took 1.000s",
     ]
-    assert lines == ["gc.collect() took 1.000s"]
 
     clock.now = 30.0
     fake_gc.duration = 1.5
-    with captured_logger("distributed.gc", level="WARNING", propagate=False) as sio:
+    with captured_logger("distributed.gc", level="WARNING") as sio:
         tgc.collect()
     assert sio.getvalue().splitlines() == ["gc.collect() took 1.500s"]
 

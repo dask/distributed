@@ -39,14 +39,15 @@ class ThrottledGC:
     _last_collect: float
     _last_gc_duration: float
 
-    def __init__(self, max_in_gc_frac=0.1, warn_if_longer=1):
-        assert 0 < max_in_gc_frac <= 1
+    def __init__(self, max_in_gc_frac: float = 0.1, warn_if_longer: float = 1):
+        if not 0 < max_in_gc_frac <= 1:
+            raise ValueError("max_in_gc_frac must be in the (0, 1] range")
         self.max_in_gc_frac = max_in_gc_frac
         self.warn_if_longer = warn_if_longer
         self._last_collect = monotonic()
         self._last_gc_duration = 0
 
-    def collect(self):
+    def collect(self) -> None:
         collect_start = monotonic()
         elapsed = collect_start - self._last_collect
         assert elapsed >= 0, "monotonic clock is non-monotonic"
