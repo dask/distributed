@@ -437,6 +437,13 @@ class Future(TaskRef, Generic[_T]):
             exc = clean_exception(self._state.exception, self._state.traceback)
             if raiseit:
                 typ, exc, tb = exc
+                # Raising the cached exception would attach client-side frames to
+                # it, retaining this Future through Client.futures indefinitely.
+                try:
+                    exc = copy.copy(exc)
+                except Exception:
+                    # Preserve the original error if a custom exception cannot be copied.
+                    logger.debug("Failed to copy task exception", exc_info=True)
                 raise exc.with_traceback(tb)
             else:
                 return exc
@@ -2399,6 +2406,11 @@ class Client(SyncMethodMixin):
                         st = future._state
                         exception = st.exception
                         traceback = st.traceback
+                        # Keep caller frames off the cached task exception, as in Future._result.
+                        try:
+                            exception = copy.copy(exception)
+                        except Exception:
+                            logger.debug("Failed to copy task exception", exc_info=True)
                         raise exception.with_traceback(traceback)
                     if errors == "skip":
                         bad_keys.add(key)
