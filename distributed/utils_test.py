@@ -26,7 +26,7 @@ from collections.abc import Callable, Collection, Generator, Hashable, Mapping
 from contextlib import contextmanager, nullcontext, suppress
 from itertools import count
 from time import sleep
-from typing import IO, Any
+from typing import IO, Any, Literal
 
 import pytest
 import yaml
@@ -1366,7 +1366,13 @@ async def assert_can_connect_locally_6(port, **kwargs):
 
 
 @contextmanager
-def captured_logger(logger, level=logging.INFO, propagate=None):
+def captured_logger(
+    logger: logging.Logger | str,
+    level: Literal[
+        10, 20, 30, 40, 50, "DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"
+    ] = logging.INFO,
+    propagate: bool | None = None,
+) -> Generator[io.StringIO]:
     """Capture output from the given Logger."""
     if isinstance(logger, str):
         logger = logging.getLogger(logger)

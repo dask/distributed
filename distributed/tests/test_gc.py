@@ -8,9 +8,145 @@ import re
 
 import pytest
 
-from distributed.gc import FractionalTimer, GCDiagnosis, disable_gc_diagnosis
+import distributed.gc
+from distributed.gc import (
+    FractionalTimer,
+    GCDiagnosis,
+    ThrottledGC,
+    disable_gc_diagnosis,
+)
 from distributed.metrics import thread_time
 from distributed.utils_test import captured_logger, run_for
+
+
+class FakeClock:
+    def __init__(self):
+        self.now = 0.0
+
+    def __call__(self) -> float:
+        return self.now
+
+
+class FakeGC:
+    def __init__(self, clock: FakeClock, duration: float = 0.0):
+        self.clock = clock
+        self.duration = duration
+        self.calls = 0
+
+    def collect(self) -> None:
+        self.calls += 1
+        self.clock.now += self.duration
+
+
+def make_throttled_gc(
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    max_in_gc_frac: float = 0.1,
+    warn_if_longer: float = 1.0,
+    gc_duration: float = 0.0,
+) -> tuple[ThrottledGC, FakeClock, FakeGC]:
+    clock = FakeClock()
+    fake_gc = FakeGC(clock, gc_duration)
+    monkeypatch.setattr(distributed.gc, "monotonic", clock)
+    monkeypatch.setattr(distributed.gc, "gc", fake_gc)
+    tgc = ThrottledGC(max_in_gc_frac=max_in_gc_frac, warn_if_longer=warn_if_longer)
+    return tgc, clock, fake_gc
+
+
+@pytest.mark.parametrize("max_in_gc_frac", [0, -0.1, 1.1])
+def test_throttled_gc_invalid_max_in_gc_frac(monkeypatch, max_in_gc_frac):
+    with pytest.raises(ValueError, match="max_in_gc_frac"):
+        make_throttled_gc(monkeypatch, max_in_gc_frac=max_in_gc_frac)
+
+
+@pytest.mark.parametrize("max_in_gc_frac", [0.1, 0.5, 1.0])
+def test_throttled_gc_collect_and_throttle(monkeypatch, max_in_gc_frac):
+    gc_duration = 0.5
+    tgc, clock, fake_gc = make_throttled_gc(
+        monkeypatch, max_in_gc_frac=max_in_gc_frac, gc_duration=gc_duration
+    )
+
+    clock.now = 1.0
+    tgc.collect()
+    assert fake_gc.calls == 1
+    assert tgc._last_collect == 1.0
+    assert tgc._last_gc_duration == gc_duration
+
+    # After collecting, the current time includes the duration of gc.collect()
+    next_collect = gc_duration / max_in_gc_frac
+    assert clock.now == 1.0 + gc_duration
+
+    # Not enough time elapsed: gc is throttled and state is unchanged
+    clock.now = 1.0 + next_collect - 0.01
+    tgc.collect()
+    assert fake_gc.calls == 1
+    assert tgc._last_collect == 1.0
+    assert tgc._last_gc_duration == gc_duration
+
+    # Once past the threshold, gc.collect() is invoked again
+    clock.now = 1.0 + next_collect + 0.01
+    tgc.collect()
+    assert fake_gc.calls == 2
+    assert tgc._last_collect == pytest.approx(1.0 + next_collect + 0.01)
+    assert tgc._last_gc_duration == pytest.approx(gc_duration)
+
+
+def test_throttled_gc_threshold_updates_after_each_collection(monkeypatch):
+    tgc, clock, fake_gc = make_throttled_gc(
+        monkeypatch, max_in_gc_frac=0.25, gc_duration=0.5
+    )
+    clock.now = 1.0
+    tgc.collect()
+    assert fake_gc.calls == 1
+    # Next collection requires elapsed > 0.5 / 0.25 = 2.0s
+    clock.now = 3.01
+    fake_gc.duration = 1.0
+    tgc.collect()
+    assert fake_gc.calls == 2
+    assert tgc._last_collect == 3.01
+    assert tgc._last_gc_duration == 1.0
+
+    # The longer GC raised the threshold to 1.0 / 0.25 = 4.0s
+    clock.now = 7.0
+    tgc.collect()
+    assert fake_gc.calls == 2
+    clock.now = 7.02
+    tgc.collect()
+    assert fake_gc.calls == 3
+
+
+def test_throttled_gc_warn_if_longer(monkeypatch):
+    tgc, clock, fake_gc = make_throttled_gc(
+        monkeypatch, gc_duration=1.0, warn_if_longer=1.0
+    )
+
+    clock.now = 10.0
+    with captured_logger("distributed.gc", level="DEBUG") as sio:
+        tgc.collect()
+    assert sio.getvalue().splitlines() == [
+        "Calling gc.collect(). 10.000s elapsed since previous call.",
+        "gc.collect() took 1.000s",
+    ]
+
+    clock.now = 30.0
+    fake_gc.duration = 1.5
+    with captured_logger("distributed.gc", level="WARNING") as sio:
+        tgc.collect()
+    assert sio.getvalue().splitlines() == ["gc.collect() took 1.500s"]
+
+
+def test_throttled_gc_non_monotonic_clock(monkeypatch):
+    tgc, clock, fake_gc = make_throttled_gc(monkeypatch)
+    clock.now = -1.0
+    with pytest.raises(AssertionError, match="monotonic clock is non-monotonic"):
+        tgc.collect()
+    assert fake_gc.calls == 0
+
+    tgc, clock, fake_gc = make_throttled_gc(monkeypatch, gc_duration=-0.1)
+    clock.now = 1.0
+    with pytest.raises(AssertionError, match="monotonic clock is non-monotonic"):
+        tgc.collect()
+    assert fake_gc.calls == 1
 
 
 class RandomTimer:
