@@ -78,6 +78,9 @@ Tests live in `distributed/tests/` (67 files) and each submodule has its own `te
 
 Tests are partitioned by the `ci1` marker for parallel CI execution. Resource leak detection (fds, processes, threads) runs in CI via `distributed/pytest_resourceleaks.py`.
 
+To test logging output, use the standard `captured_logger` context manager from
+`distributed.utils_test` instead of creating ad-hoc fake logger objects.
+
 Timeout: 300 seconds per test (signal-based on Unix, thread-based on Windows).
 
 ## Key Patterns for Contributors

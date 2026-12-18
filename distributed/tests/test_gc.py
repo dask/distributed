@@ -38,23 +38,9 @@ class FakeGC:
         self.clock.now += self.duration
 
 
-class FakeLogger:
-    def __init__(self):
-        self.records = []
-
-    def _log(self, level, msg, *args):
-        self.records.append((level, msg % args if args else msg))
-
-    def debug(self, msg, *args):
-        self._log("DEBUG", msg, *args)
-
-    def warning(self, msg, *args):
-        self._log("WARNING", msg, *args)
-
-
 def make_throttled_gc(
     monkeypatch, *, max_in_gc_frac=0.1, warn_if_longer=1.0, gc_duration=0.0
-):
+) -> tuple[ThrottledGC, FakeClock, FakeGC]:
     clock = FakeClock()
     fake_gc = FakeGC(clock, gc_duration)
     monkeypatch.setattr(distributed.gc, "monotonic", clock)
@@ -134,24 +120,22 @@ def test_throttled_gc_warn_if_longer(monkeypatch):
     tgc, clock, fake_gc = make_throttled_gc(
         monkeypatch, gc_duration=1.0, warn_if_longer=1.0
     )
-    fake_logger = FakeLogger()
-    monkeypatch.setattr(distributed.gc, "logger", fake_logger)
 
     clock.now = 10.0
-    tgc.collect()
-    records = [
-        rec for rec in fake_logger.records if rec[1].startswith("gc.collect() took")
+    with captured_logger("distributed.gc", level="DEBUG", propagate=False) as sio:
+        tgc.collect()
+    lines = [
+        line
+        for line in sio.getvalue().splitlines()
+        if line.startswith("gc.collect() took")
     ]
-    assert records == [("DEBUG", "gc.collect() took 1.000s")]
+    assert lines == ["gc.collect() took 1.000s"]
 
-    fake_logger.records.clear()
     clock.now = 30.0
     fake_gc.duration = 1.5
-    tgc.collect()
-    records = [
-        rec for rec in fake_logger.records if rec[1].startswith("gc.collect() took")
-    ]
-    assert records == [("WARNING", "gc.collect() took 1.500s")]
+    with captured_logger("distributed.gc", level="WARNING", propagate=False) as sio:
+        tgc.collect()
+    assert sio.getvalue().splitlines() == ["gc.collect() took 1.500s"]
 
 
 def test_throttled_gc_non_monotonic_clock(monkeypatch):
