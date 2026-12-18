@@ -1799,7 +1799,20 @@ class Worker(BaseWorker, ServerNode):
     def handle_worker_status_change(self, status: str, stimulus_id: str) -> None:
         new_status = Status.lookup[status]  # type: ignore
 
-        if (
+        if self._status in (Status.closing, Status.closed, Status.failed):
+            # A status update from the scheduler may arrive after the worker started
+            # closing, e.g. Scheduler.retire_workers aborting a retirement and
+            # reverting closing_gracefully -> running. It must not resurrect the
+            # worker or make close() run a second time concurrently.
+            logger.debug(
+                "Ignoring Worker.status transition %s -> %s: worker is shutting down",
+                self._status,
+                new_status,
+            )
+            if self._status == Status.closing:
+                # Reiterate the current status to the scheduler to restore sync
+                self._send_worker_status_change(stimulus_id)
+        elif (
             new_status == Status.closing_gracefully
             and self._status not in WORKER_ANY_RUNNING
         ):

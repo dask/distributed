@@ -2958,6 +2958,43 @@ async def test_worker_status_sync(s, a):
     ]
 
 
+@gen_cluster(nthreads=[])
+async def test_status_change_while_closing(s):
+    teardown_started = asyncio.Event()
+    teardown_proceed = asyncio.Event()
+
+    class BlockTeardown(WorkerPlugin):
+        async def teardown(self, worker):
+            teardown_started.set()
+            await teardown_proceed.wait()
+
+    async with Worker(s.address, plugins={BlockTeardown()}) as w:
+        close_task = asyncio.create_task(w.close())
+        try:
+            await teardown_started.wait()
+            assert w.status == Status.closing
+
+            # A late status update from the scheduler, e.g. Scheduler.retire_workers
+            # aborting a retirement and reverting closing_gracefully to running, must
+            # not resurrect a worker that has already started closing.
+            w.handle_worker_status_change(
+                status="running", stimulus_id="stale-status-change"
+            )
+            assert w.status == Status.closing
+
+            # A concurrent close must wait for the first one instead of tearing down
+            # the executors a second time.
+            duplicate_close = asyncio.create_task(w.close(reason="duplicate-close"))
+            await asyncio.sleep(0.01)
+            assert not duplicate_close.done()
+        finally:
+            teardown_proceed.set()
+            await close_task
+
+        assert await duplicate_close is None
+        assert w.status == Status.closed
+
+
 @gen_cluster(client=True)
 async def test_log_remove_worker(c, s, a, b):
     # Computed task
