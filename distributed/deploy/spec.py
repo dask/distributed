@@ -456,7 +456,12 @@ class SpecCluster(Cluster):
 
             if self.scheduler_comm:
                 async with self._lock:
-                    if self.shutdown_scheduler:
+                    # Don't reconnect if the scheduler is already closing or gone.
+                    if self.shutdown_scheduler and (
+                        self.scheduler is None
+                        or self.scheduler.status
+                        not in (Status.closing, Status.closed, Status.failed)
+                    ):
                         with suppress(OSError):
                             await self.scheduler_comm.terminate()
                     await self.scheduler_comm.close_rpc()
