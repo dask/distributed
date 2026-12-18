@@ -12,8 +12,7 @@ import msgpack
 
 from dask.typing import Key
 
-from distributed._stories import scheduler_story as _scheduler_story
-from distributed._stories import worker_story as _worker_story
+from distributed._stories import _worker_story_matches
 
 DEFAULT_CLUSTER_DUMP_FORMAT: Literal["msgpack" | "yaml"] = "msgpack"
 DEFAULT_CLUSTER_DUMP_EXCLUDE: Collection[str] = ("run_spec",)
@@ -26,6 +25,12 @@ def _tuple_to_list(node):
         return {k: _tuple_to_list(v) for k, v in node.items()}
     else:
         return node
+
+
+def _list_to_tuple(value):
+    if isinstance(value, list):
+        return tuple(_list_to_tuple(item) for item in value)
+    return value
 
 
 async def write_state(
@@ -204,12 +209,18 @@ class DumpArtefact(Mapping):
         log = self.dump["scheduler"]["transition_log"]
         keys = set(key_or_stimulus_id)
 
-        for story in _scheduler_story(keys, log):
-            stories[story[0]].append(tuple(story))
+        # recursive_to_dict stringifies tuple keys in recommendation dictionaries.
+        recommendation_keys = keys | {
+            str(_tuple_to_list(key)) for key in keys if isinstance(key, tuple)
+        }
+        for entry in log:
+            key = _list_to_tuple(entry[0])
+            if key in keys or recommendation_keys.intersection(entry[3]):
+                stories[key].append((key, *entry[1:]))
 
         return dict(stories)
 
-    def worker_story(self, *key_or_stimulus_id: str) -> dict:
+    def worker_story(self, *key_or_stimulus_id: Key | str) -> dict:
         """
         Returns
         -------
@@ -221,8 +232,12 @@ class DumpArtefact(Mapping):
 
         for worker_dump in self.dump["workers"].values():
             if isinstance(worker_dump, dict) and "log" in worker_dump:
-                for story in _worker_story(keys, worker_dump["log"]):
-                    stories[story[0]].append(tuple(story))
+                for entry in worker_dump["log"]:
+                    # Match decoded array keys as tuples, keeping the event payload intact.
+                    event = tuple(_list_to_tuple(item) for item in entry)
+                    if _worker_story_matches(keys, event):
+                        key = event[0]
+                        stories[key].append((key, *entry[1:]))
 
         return dict(stories)
 
