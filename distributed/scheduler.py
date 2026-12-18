@@ -5327,7 +5327,7 @@ class Scheduler(SchedulerState, ServerNode):
             sts = self.tasks.get(submitting_task)
             if sts is not None:
                 assert sts.priority
-                generation = sts.priority[0] - 0.01
+                generation = sts.priority[1] - 0.01
             else:  # super-task already cleaned up
                 generation = self.generation
         elif self._last_time + fifo_timeout < start:
