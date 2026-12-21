@@ -3874,6 +3874,35 @@ async def test_reconnect():
         await c._close(fast=True)
 
 
+@pytest.mark.parametrize("protocol", ["tcp", "inproc"])
+@pytest.mark.parametrize("legacy_client", [False, True])
+@gen_test()
+async def test_scheduler_close_reason(protocol, legacy_client):
+    async with (
+        Scheduler(protocol=protocol, dashboard_address=":0") as s,
+        Client(s.address, asynchronous=True) as first,
+        Client(s.address, asynchronous=True, set_as_default=False) as second,
+    ):
+        first_result = first.submit(inc, 1)
+        second_result = second.submit(inc, 1)
+        if legacy_client:
+            s.clients[second.id].features.clear()
+
+        await s.close(reason="test-shutdown")
+
+        with pytest.raises(FutureCancelledError) as exc:
+            await first_result
+        assert exc.value.reason == "test-shutdown"
+        with pytest.raises(FutureCancelledError) as exc:
+            await second_result
+        assert exc.value.reason == (
+            "scheduler-connection-lost" if legacy_client else "test-shutdown"
+        )
+        # Both clients are now reconnecting to a closed scheduler.
+        await first._close(fast=True)
+        await second._close(fast=True)
+
+
 class UnhandledExceptions(Exception):
     pass
 
@@ -8263,31 +8292,40 @@ async def test_gather_race_vs_AMM(c, s, a, direct):
     assert await fut == 3  # It's from a; it would be 2 if it were from b
 
 
+@pytest.mark.parametrize("reason", [None, "test-shutdown"])
 @gen_cluster(client=True)
-async def test_client_disconnect_exception_on_cancelled_futures(c, s, a, b):
+async def test_client_disconnect_exception_on_cancelled_futures(c, s, a, b, reason):
     fut = c.submit(inc, 1)
     await wait(fut)
 
-    await s.close()
+    if reason is None:
+        s.client_comms[c.id].abort()
+        expected_reason = "scheduler-connection-lost"
+        match = "connection to the scheduler"
+    else:
+        await s.close(reason=reason)
+        expected_reason = match = reason
+    await async_poll_for(fut.cancelled)
 
-    with pytest.raises(FutureCancelledError, match="connection to the scheduler"):
+    with pytest.raises(FutureCancelledError, match=match):
         await fut.result()
 
-    with pytest.raises(FuturesCancelledError, match="connection to the scheduler"):
+    with pytest.raises(FuturesCancelledError, match=match):
         await wait(fut)
 
-    with pytest.raises(FutureCancelledError, match="connection to the scheduler"):
+    with pytest.raises(FutureCancelledError, match=match):
         await fut
 
-    with pytest.raises(FutureCancelledError, match="connection to the scheduler"):
+    with pytest.raises(FutureCancelledError, match=match):
         await c.gather([fut])
 
-    with pytest.raises(FuturesCancelledError, match="connection to the scheduler"):
+    with pytest.raises(FuturesCancelledError, match=match):
         futures_of(fut, client=c)
 
     async for _, res in as_completed([fut], with_results=True):
         assert isinstance(res, FutureCancelledError)
-        assert "connection to the scheduler" in res.msg
+        assert res.reason == expected_reason
+        assert match in str(res)
 
 
 @pytest.mark.slow
