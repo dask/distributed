@@ -3014,7 +3014,7 @@ async def test_status_change_while_closing(s):
         assert w.status == Status.closed
 
 
-@gen_cluster(client=True)
+@gen_cluster(client=True, worker_kwargs={"heartbeat_interval": "100s"})
 async def test_log_remove_worker(c, s, a, b):
     # Computed task
     x = c.submit(inc, 1, key="x", workers=a.address)
@@ -3025,6 +3025,9 @@ async def test_log_remove_worker(c, s, a, b):
         lambda ev: ev.wait(), ev, key="y", workers=a.address, allow_other_workers=True
     )
     await wait_for_state("y", "processing", s)
+    # y logs worker-get-client when it starts. Wait for it, or it may come after
+    # truncate().
+    await async_poll_for(lambda: s.get_events("worker-get-client"))
     # Scattered task
     z = await c.scatter({"z": 3}, workers=a.address)
 
@@ -3035,10 +3038,14 @@ async def test_log_remove_worker(c, s, a, b):
         await s.retire_workers([a.address], stimulus_id="graceful")
         # Refuse to retire gracefully as there's nowhere to put x and z
         await s.retire_workers([b.address], stimulus_id="graceful_abort")
-        await asyncio.sleep(0.2)
+        # Wait until b is running again and y has started on it
+        await async_poll_for(lambda: s.workers[b.address].status == Status.running)
+        await async_poll_for(lambda: s.get_events("worker-get-client"))
         # Ungraceful shutdown
         await s.remove_worker(b.address, stimulus_id="ungraceful")
-        await asyncio.sleep(0.2)
+        await async_poll_for(
+            lambda: s.get_events(b.address)[-1][1]["action"] == "closing-worker"
+        )
     await ev.set()
 
     assert log.getvalue().splitlines() == [
