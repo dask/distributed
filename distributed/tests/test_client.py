@@ -475,6 +475,174 @@ def test_Future_release_sync(c):
 
 
 @pytest.mark.parametrize("method", ["result", "gather"])
+def test_failed_future_result_releases_unreferenced_future(c, method):
+    def result_and_forget():
+        future = c.submit(div, 1, 0)
+        return future.result() if method == "result" else c.gather([future])
+
+    try:
+        result_and_forget()
+    except ZeroDivisionError:
+        pass
+    else:
+        pytest.fail("Expected task failure")
+
+    gc.collect()
+    poll_for(lambda: not c.futures, timeout=3)
+
+
+@pytest.mark.parametrize("method", ["result", "gather"])
+def test_failed_future_result_does_not_mutate_cached_exception(c, method):
+    future = c.submit(div, 1, 0)
+    cached = future.exception()
+    original_tb = cached.__traceback__
+    for _ in range(3):
+        with pytest.raises(ZeroDivisionError):
+            if method == "result":
+                future.result()
+            else:
+                c.gather([future])
+        assert cached.__traceback__ is original_tb
+    assert future.key in c.futures
+
+
+@pytest.mark.parametrize("method", ["result", "gather"])
+def test_failed_future_result_preserves_uncopyable_exception(c, method):
+    class UncopyableError(Exception):
+        def __copy__(self):
+            raise RuntimeError("Cannot copy")
+
+    def fail():
+        raise UncopyableError("original error")
+
+    future = c.submit(fail)
+    with pytest.raises(UncopyableError, match="original error"):
+        if method == "result":
+            future.result()
+        else:
+            c.gather([future])
+
+
+@pytest.mark.parametrize("method", ["result", "gather", "as_completed"])
+@pytest.mark.parametrize(
+    "copy_behavior", ["raises", "returns_self", "wrong_type", "drops_cause"]
+)
+def test_failed_future_custom_copy_preserves_exception(c, method, copy_behavior):
+    class CustomError(Exception):
+        def __copy__(self):
+            if copy_behavior == "raises":
+                raise RuntimeError("copy failed")
+            if copy_behavior == "returns_self":
+                return self
+            if copy_behavior == "wrong_type":
+                return ValueError("different error")
+            return type(self)(*self.args)
+
+    def fail():
+        try:
+            raise ValueError("original cause")
+        except ValueError as err:
+            raise CustomError("original error") from err
+
+    future = c.submit(fail)
+    cached = future.exception()
+    original_tb = cached.__traceback__
+    for _ in range(2):
+        with pytest.raises(CustomError, match="original error") as caught:
+            if method == "result":
+                future.result()
+            elif method == "gather":
+                c.gather(future)
+            else:
+                next(as_completed([future], with_results=True))
+        assert isinstance(caught.value.__cause__, ValueError)
+        assert str(caught.value.__cause__) == "original cause"
+        assert caught.value is not cached
+        assert cached.__traceback__ is original_tb
+
+
+@pytest.mark.parametrize("method", ["result", "gather"])
+def test_failed_future_reducer_preserves_cached_message(c, method):
+    class ChangingReducerError(Exception):
+        def __reduce__(self):
+            return type(self), (self.args[0] + "!",)
+
+    def fail():
+        raise ChangingReducerError("original error")
+
+    future = c.submit(fail)
+    cached = future.exception()
+    expected = str(cached)
+    # A reducer can change the message during a subsequent copy even if the
+    # original error was successfully sent by the worker.
+    with pytest.raises(ChangingReducerError) as caught:
+        if method == "result":
+            future.result()
+        else:
+            c.gather(future)
+    assert str(caught.value) == expected
+
+
+@pytest.mark.parametrize("method", ["result", "gather"])
+def test_failed_future_releases_after_reraising_cause(c, method):
+    def fail():
+        try:
+            raise TypeError("inner")
+        except TypeError as err:
+            raise ValueError("outer") from err
+
+    def result_and_forget():
+        future = c.submit(fail)
+        try:
+            if method == "result":
+                future.result()
+            else:
+                c.gather(future)
+        except ValueError as err:
+            assert isinstance(err.__cause__, TypeError)
+            with pytest.raises(TypeError, match="inner"):
+                raise err.__cause__
+        return weakref.ref(future)
+
+    ref = result_and_forget()
+    gc.collect()
+    poll_for(lambda: ref() is None and not c.futures, timeout=3)
+
+
+def test_failed_future_copy_preserves_cyclic_exception_chain():
+    from distributed.client import _copy_exception_for_raise
+
+    outer = ValueError("outer")
+    inner = TypeError("inner")
+    outer.__cause__ = outer.__context__ = inner
+    inner.__cause__ = outer
+    clone = _copy_exception_for_raise(outer)
+    assert clone is not outer
+    assert clone.__cause__ is clone.__context__
+    assert clone.__cause__ is not inner
+    assert clone.__cause__.__cause__ is clone
+
+
+@pytest.mark.parametrize("method", ["await", "result", "gather"])
+@gen_cluster(client=True)
+async def test_failed_future_async_repeated_errors_preserve_cached_traceback(
+    c, s, a, b, method
+):
+    future = c.submit(div, 1, 0)
+    cached = await future.exception()
+    original_tb = cached.__traceback__
+    for _ in range(3):
+        with pytest.raises(ZeroDivisionError):
+            if method == "await":
+                await future
+            elif method == "result":
+                await future.result()
+            else:
+                await c.gather(future)
+        assert cached.__traceback__ is original_tb
+
+
+@pytest.mark.parametrize("method", ["result", "gather"])
 def test_short_tracebacks(c, method):
     """
     See also

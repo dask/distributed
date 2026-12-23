@@ -151,6 +151,57 @@ TOPIC_PREFIX_FORWARDED_LOG_RECORD = "forwarded-log-record"
 _T = TypeVar("_T")
 
 
+def _copy_exception_for_raise(
+    exception: BaseException, memo: dict[int, BaseException] | None = None
+) -> BaseException:
+    """Best-effort copy of a task exception and its chain for raising on the client."""
+    if memo is None:
+        memo = {}
+    if id(exception) in memo:
+        return memo[id(exception)]
+    try:
+        copied = exception
+        # A custom __copy__ may silently change the type/message or discard
+        # the cause. Worker exceptions have already been serialized, so use the
+        # existing serialization path for these classes and failed shallow copies.
+        if getattr(type(exception), "__copy__", None) is None:
+            try:
+                copied = copy.copy(exception)
+            except Exception:
+                logger.debug("Failed to shallow-copy task exception", exc_info=True)
+        if copied is exception or type(copied) is not type(exception):
+            copied = loads(dumps(exception))
+        if (
+            copied is exception
+            or type(copied) is not type(exception)
+            or str(copied) != str(exception)
+        ):
+            raise TypeError("Invalid copy of task exception")
+
+        # Preserve traceback and chain metadata even when a reducer omits it.
+        # Copy causes/contexts too: a caller may re-raise one of them. Keep a
+        # memo for shared nodes and manually constructed cyclic error chains.
+        memo[id(exception)] = copied
+        copied.__traceback__ = exception.__traceback__
+        copied.__cause__ = (
+            _copy_exception_for_raise(exception.__cause__, memo)
+            if exception.__cause__ is not None
+            else None
+        )
+        copied.__context__ = (
+            _copy_exception_for_raise(exception.__context__, memo)
+            if exception.__context__ is not None
+            else None
+        )
+        copied.__suppress_context__ = exception.__suppress_context__
+    except Exception:
+        # Preserve error propagation if a custom exception cannot be copied.
+        logger.debug("Failed to copy task exception", exc_info=True)
+        memo[id(exception)] = exception
+        return exception
+    return copied
+
+
 class FutureCancelledError(CancelledError):
     key: Key
     reason: str
@@ -437,7 +488,9 @@ class Future(TaskRef, Generic[_T]):
             exc = clean_exception(self._state.exception, self._state.traceback)
             if raiseit:
                 typ, exc, tb = exc
-                raise exc.with_traceback(tb)
+                # Raising the cached exception would attach client-side frames to
+                # it, retaining this Future through Client.futures indefinitely.
+                raise _copy_exception_for_raise(exc).with_traceback(tb)
             else:
                 return exc
         elif self.cancelled():
@@ -2399,7 +2452,10 @@ class Client(SyncMethodMixin):
                         st = future._state
                         exception = st.exception
                         traceback = st.traceback
-                        raise exception.with_traceback(traceback)
+                        # Keep caller frames off the cached task exception, as in Future._result.
+                        raise _copy_exception_for_raise(exception).with_traceback(
+                            traceback
+                        )
                     if errors == "skip":
                         bad_keys.add(key)
                         bad_data[key] = None
@@ -5771,7 +5827,7 @@ class as_completed:
             future, result = res
             if self.raise_errors and future.status == "error":
                 typ, exc, tb = result
-                raise exc.with_traceback(tb)
+                raise _copy_exception_for_raise(exc).with_traceback(tb)
         return res
 
     def __next__(self):
