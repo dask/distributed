@@ -609,6 +609,23 @@ def test_failed_future_releases_after_reraising_cause(c, method):
     poll_for(lambda: ref() is None and not c.futures, timeout=3)
 
 
+@pytest.mark.skipif(
+    sys.version_info < (3, 11), reason="Requires BaseException.add_note"
+)
+def test_failed_future_copy_isolates_exception_notes():
+    from distributed.client import _copy_exception_for_raise
+
+    cached = ValueError("task failed")
+    cached.add_note("worker")
+    first = _copy_exception_for_raise(cached)
+    first.add_note("caller")
+    assert first.__dict__ is not cached.__dict__
+
+    assert first.__notes__ == ["worker", "caller"]
+    assert cached.__notes__ == ["worker"]
+    assert _copy_exception_for_raise(cached).__notes__ == ["worker"]
+
+
 def test_failed_future_copy_preserves_cyclic_exception_chain():
     from distributed.client import _copy_exception_for_raise
 

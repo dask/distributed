@@ -182,6 +182,13 @@ def _copy_exception_for_raise(
         # Copy causes/contexts too: a caller may re-raise one of them. Keep a
         # memo for shared nodes and manually constructed cyclic error chains.
         memo[id(exception)] = copied
+        # BaseException.__setstate__ can reuse the original attribute dictionary.
+        if copied.__dict__ is exception.__dict__:
+            copied.__dict__ = exception.__dict__.copy()
+        # add_note() mutates the list in place, even on a shallow copy.
+        notes = getattr(exception, "__notes__", None)
+        if isinstance(notes, list):
+            copied.__notes__ = notes.copy()
         copied.__traceback__ = exception.__traceback__
         copied.__cause__ = (
             _copy_exception_for_raise(exception.__cause__, memo)
