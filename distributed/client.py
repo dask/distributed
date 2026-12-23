@@ -188,7 +188,8 @@ def _copy_exception_for_raise(
         # add_note() mutates the list in place, even on a shallow copy.
         notes = getattr(exception, "__notes__", None)
         if isinstance(notes, list):
-            copied.__notes__ = notes.copy()
+            # The mypy target is Python 3.10, before BaseException.__notes__.
+            copied.__notes__ = notes.copy()  # type: ignore[attr-defined]
         copied.__traceback__ = exception.__traceback__
         copied.__cause__ = (
             _copy_exception_for_raise(exception.__cause__, memo)
