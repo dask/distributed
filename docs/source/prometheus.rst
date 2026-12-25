@@ -226,6 +226,28 @@ dask_worker_transfer_bandwidth_median_bytes
     Bandwidth for transfer at worker
 
 
+Scraping multiple workers on one host
+-------------------------------------
+
+Each worker process serves its own ``/metrics`` endpoint. For example, if you
+start two workers with ``--nworkers 2 --dashboard-address :8788``, only one
+can bind to port 8788 on the same address. The other worker uses a free port
+and logs a warning. Scraping only port 8788 misses the second worker.
+
+With a synchronous Dask client, you can list the host and dashboard port for
+each worker:
+
+.. code-block:: python
+
+   for worker in client.scheduler_info()["workers"].values():
+       print(worker["host"], worker["services"]["dashboard"])
+
+Use each reachable host and dashboard port as a separate Prometheus target.
+The keys of the ``workers`` mapping are worker communication addresses, not
+HTTP endpoints. Refresh the targets when workers join or restart, as the
+ports can change.
+
+
 .. _Prometheus: https://prometheus.io
 .. _prometheus_client: https://github.com/prometheus/client_python
 .. _crick: https://github.com/dask/crick
