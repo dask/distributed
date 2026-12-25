@@ -626,6 +626,20 @@ def test_failed_future_copy_isolates_exception_notes():
     assert _copy_exception_for_raise(cached).__notes__ == ["worker"]
 
 
+def test_failed_future_copy_falls_back_to_serialization():
+    from distributed.client import _copy_exception_for_raise
+
+    cached = ValueError("task failed")
+    with mock.patch("distributed.client.copy") as copy_module:
+        copy_module.copy.side_effect = TypeError("shallow copy failed")
+        clone = _copy_exception_for_raise(cached)
+        copy_module.copy.assert_called_once_with(cached)
+
+    assert clone is not cached
+    assert type(clone) is ValueError
+    assert clone.args == cached.args
+
+
 def test_failed_future_copy_preserves_cyclic_exception_chain():
     from distributed.client import _copy_exception_for_raise
 
