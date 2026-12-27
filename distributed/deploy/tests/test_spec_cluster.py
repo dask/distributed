@@ -466,6 +466,40 @@ async def test_MultiWorker():
             assert len(cluster.workers) == 1
 
 
+@gen_test()
+async def test_grouped_workers_lost():
+    with dask.config.set({"distributed.deploy.lost-worker-timeout": "200ms"}):
+        async with SpecCluster(
+            scheduler=scheduler,
+            worker={
+                "cls": MultiWorker,
+                "options": {"n": 3, "nthreads": 3},
+                "group": ["-0", "-1", "-2"],
+            },
+            asynchronous=True,
+        ) as cluster:
+            cluster.scale(1)
+            await cluster
+            ((name, job),) = cluster.workers.items()
+            while len(cluster.scheduler_info["workers"]) < 3:
+                await asyncio.sleep(0.01)
+
+            await job.workers[0].close()
+            await asyncio.sleep(0.3)
+            assert cluster.workers == {name: job}
+
+            await job.workers[1].close()
+            await asyncio.sleep(0.1)
+            await job.workers[2].close()
+            while cluster.workers:
+                await asyncio.sleep(0.01)
+
+            # A replacement without workers, like a job waiting in a queue, is kept
+            cluster.workers[name] = replacement = ProcessInterface()
+            await asyncio.sleep(0.3)
+            assert cluster.workers.pop(name) is replacement
+
+
 @gen_cluster(client=True, nthreads=[])
 async def test_run_spec(c, s):
     workers = await run_spec(worker_spec, s.address)
