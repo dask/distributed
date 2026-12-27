@@ -307,12 +307,20 @@ class Connector(ABC):
 
 
 async def connect(
-    addr, timeout=None, deserialize=True, handshake_overrides=None, **connection_args
+    addr,
+    timeout=None,
+    deserialize=True,
+    handshake_overrides=None,
+    *,
+    _timeout_handshake=False,
+    **connection_args,
 ):
     """
     Connect to the given address (a URI such as ``tcp://127.0.0.1:1234``)
     and yield a ``Comm`` object.  If the connection attempt fails, it is
     retried until the *timeout* is expired.
+
+    If ``_timeout_handshake`` is set, the Dask handshake shares that deadline.
     """
     if timeout is None:
         timeout = dask.config.get("distributed.comm.timeouts.connect")
@@ -373,7 +381,21 @@ async def connect(
         **comm.handshake_info(),
         **(handshake_overrides or {}),
     }
-    handshake = await exchange_handshake(comm, local_info)
+    if _timeout_handshake:
+        try:
+            handshake = await wait_for(
+                exchange_handshake(comm, local_info), time_left()
+            )
+        except asyncio.TimeoutError as exc:
+            comm.abort()
+            raise TimeoutError(
+                f"Timed out waiting for Dask handshake from {addr}"
+            ) from exc
+        except asyncio.CancelledError:
+            comm.abort()
+            raise
+    else:
+        handshake = await exchange_handshake(comm, local_info)
 
     comm.remote_info = handshake
     comm.remote_info["address"] = comm._peer_addr
