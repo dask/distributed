@@ -2342,7 +2342,7 @@ class Client(SyncMethodMixin):
         logger.debug("map(%s, ...)", funcname(func))
         return [futures[k] for k in keys]
 
-    async def _gather(self, futures, errors="raise", direct=None, local_worker=None):
+    async def _gather(self, futures, errors="raise", direct=None):
         unpacked, future_set = unpack_remotedata(futures, byte_keys=True)
         mismatched_futures = [f for f in future_set if f.client is not self]
         if mismatched_futures:
@@ -2356,16 +2356,20 @@ class Client(SyncMethodMixin):
         bad_data = {}
         data = {}
 
+        # Both Future.result() and Client.gather() can run inside a task.
+        # Identical keys may refer to different results on different clusters.
+        try:
+            local_worker = get_worker()
+        except ValueError:
+            local_worker = None
+        else:
+            if local_worker.scheduler.address != self.scheduler.address:
+                local_worker = None
+
         if direct is None:
             direct = self.direct_to_workers
         if direct is None:
-            try:
-                w = get_worker()
-            except Exception:
-                direct = False
-            else:
-                if w.scheduler.address == self.scheduler.address:
-                    direct = True
+            direct = local_worker is not None
 
         async def wait(k):
             """Want to stop the All(...) early if we find an error"""
@@ -2414,15 +2418,16 @@ class Client(SyncMethodMixin):
                 )
                 keys = [k for k in keys if k not in data]
 
+            if not keys:
+                break
+
             # We now do an actual remote communication with workers or scheduler
             if self._gather_future:  # attach onto another pending gather request
                 self._gather_keys |= set(keys)
                 response = await self._gather_future
             else:  # no one waiting, go ahead
                 self._gather_keys = set(keys)
-                future = asyncio.ensure_future(
-                    self._gather_remote(direct, local_worker)
-                )
+                future = asyncio.ensure_future(self._gather_remote(direct))
                 if self._gather_keys is None:
                     self._gather_future = None
                 else:
@@ -2443,17 +2448,17 @@ class Client(SyncMethodMixin):
                         self.futures[key].reset()
                     except KeyError:  # TODO: verify that this is safe
                         pass
-            else:  # pragma: no cover
+            else:
+                data.update(response["data"])
                 break
 
         if bad_data and errors == "skip" and isinstance(unpacked, list):
             unpacked = [f for f in unpacked if f not in bad_data]
 
-        data.update(response["data"])
         result = pack_data(unpacked, merge(data, bad_data))
         return result
 
-    async def _gather_remote(self, direct: bool, local_worker: bool) -> dict[str, Any]:
+    async def _gather_remote(self, direct: bool) -> dict[str, Any]:
         """Perform gather with workers or scheduler
 
         This method exists to limit and batch many concurrent gathers into a
@@ -2465,7 +2470,7 @@ class Client(SyncMethodMixin):
             self._gather_keys = None  # clear state, these keys are being sent off
             self._gather_future = None
 
-            if direct or local_worker:  # gather directly from workers
+            if direct:  # gather directly from workers
                 who_has = await retry_operation(self.scheduler.who_has, keys=keys)
                 data, missing_keys, failed_keys, _ = await gather_from_workers(
                     who_has, rpc=self.rpc
@@ -2532,18 +2537,12 @@ class Client(SyncMethodMixin):
         if isinstance(futures, Iterator):
             return (self.gather(f, errors=errors, direct=direct) for f in futures)
 
-        try:
-            local_worker = get_worker()
-        except ValueError:
-            local_worker = None
-
         with shorten_traceback():
             return self.sync(
                 self._gather,
                 futures,
                 errors=errors,
                 direct=direct,
-                local_worker=local_worker,
                 asynchronous=asynchronous,
             )
 
