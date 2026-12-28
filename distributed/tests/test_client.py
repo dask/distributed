@@ -3874,6 +3874,34 @@ async def test_reconnect():
         await c._close(fast=True)
 
 
+@gen_cluster(client=True, nthreads=[("127.0.0.1", 1)])
+async def test_reconnect_while_old_stream_closes(c, s, a, monkeypatch):
+    old_stream = s.client_comms[c.id]
+    close = old_stream.close
+    closing = asyncio.Event()
+    resume = asyncio.Event()
+
+    async def delayed_close():
+        closing.set()
+        await resume.wait()
+        await close()
+
+    monkeypatch.setattr(old_stream, "close", delayed_close)
+    await c.scheduler_comm.close()
+    try:
+        await closing.wait()
+        await async_poll_for(
+            lambda: c.id in s.client_comms and s.client_comms[c.id] is not old_stream
+        )
+    finally:
+        resume.set()
+
+    # Wait for the old register-client handler to finish its cleanup.
+    await async_poll_for(lambda: old_stream.comm not in s._comms)
+    assert c.id in s.client_comms
+    assert await c.submit(inc, 1) == 2
+
+
 class UnhandledExceptions(Exception):
     pass
 
