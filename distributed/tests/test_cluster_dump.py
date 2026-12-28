@@ -115,6 +115,22 @@ async def test_cluster_dump_state(c, s, a, b, tmp_path):
 
 
 @gen_cluster(client=True)
+async def test_cluster_dump_int_task_group(c, s, a, b, tmp_path):
+    # https://github.com/dask/distributed/issues/8436
+    # The task group of the key (0, 1) is named 0, which msgpack writes as an
+    # int map key
+    filename = tmp_path / "dump"
+    fut = c.submit(inc, 1, key=(0, 1))
+    await fut
+    assert 0 in s.task_groups
+    await c.dump_cluster_state(filename, format="msgpack")
+
+    dump = DumpArtefact.from_url(f"{filename}.msgpack.gz")
+    assert 0 in dump["scheduler"]["task_groups"]
+    assert [t["key"] for t in dump.scheduler_tasks_in_state("memory")] == [[0, 1]]
+
+
+@gen_cluster(client=True)
 async def test_cluster_dump_story(c, s, a, b, tmp_path):
     filename = tmp_path / "dump"
     f1 = c.submit(inc, 0, key="f1")
