@@ -49,6 +49,65 @@ information will be available when a task transitions from processing to
 memory or erred.
 
 
+Listen to compute and transfer overlap
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+Do transfers mainly happen between bursts of computation, or do they
+overlap? You can replay the task stream as a ten-second stereo WAV. The
+low tone on the left represents computation and the high tone on the
+right represents transfers. The two pitches also work in mono.
+
+Install the optional audio package on the client with
+``python -m pip install 'music>=2.5,<3'``. To replace the sample records,
+import :class:`distributed.get_task_stream` from ``distributed``, wrap the
+computation in ``with get_task_stream() as ts:`` and call
+``replay(ts.data)`` after leaving the block.
+
+.. code-block:: python
+
+    import music
+    import numpy as np
+
+
+    def replay(records):
+        spans = [s for task in records for s in task["startstops"] if s["stop"] > s["start"]]
+        if not spans:
+            raise ValueError("No timed actions in the task stream")
+
+        # Count time spent in each bin, including actions shorter than a bin.
+        edges = np.linspace(min(s["start"] for s in spans), max(s["stop"] for s in spans), 101)
+        levels = np.zeros((2, 100))
+        channels = {"compute": 0, "transfer": 1}
+        for s in spans:
+            if s["action"] in channels:
+                overlap = np.minimum(edges[1:], s["stop"]) - np.maximum(edges[:-1], s["start"])
+                levels[channels[s["action"]]] += np.maximum(overlap, 0)
+
+        # Share the scale between channels and interpolate to avoid abrupt steps.
+        peak = levels.max()
+        if peak:
+            levels *= 0.25 / peak
+        stereo = []
+        for hz, level in zip((220, 660), levels, strict=True):
+            tone = music.bandlimited_note(hz, duration=10)
+            t = np.arange(tone.size) * 100 / tone.size
+            stereo.append(tone * np.interp(t, np.arange(100) + 0.5, level))
+        music.write_wav_stereo(stereo, "tasks.wav", fades_ms=10, normalize=False)
+
+
+    records = [
+        {"startstops": [{"action": "compute", "start": 0, "stop": 3}]},
+        {"startstops": [{"action": "transfer", "start": 2, "stop": 4}]},
+    ]
+    replay(records)
+
+In ``tasks.wav`` the low tone starts alone, the two overlap from about
+5 to 7.5 seconds, then the high tone continues alone. Amplitude tracks
+the sum of action durations in each bin, so concurrent actions add up.
+Each recording has its own scale. Silence means neither action was
+recorded in that interval. Disk I/O and deserialization are silent.
+
+
 Statistical Profiling
 ---------------------
 
