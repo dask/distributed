@@ -413,11 +413,23 @@ def sync(
     # set up non-locals
     result: T
     error: BaseException | None = None
-    future: asyncio.Future[T]
+    future: asyncio.Future[T] | None = None
+
+    def done(fut: asyncio.Future[T]) -> None:
+        # Read the result in a callback rather than with ``yield future``:
+        # tornado does not pass a BaseException, such as
+        # asyncio.CancelledError, back into the coroutine.
+        nonlocal result, error
+        try:
+            result = fut.result()
+        except BaseException as exception:
+            error = exception
+        finally:
+            e.set()
 
     @gen.coroutine
     def f() -> Generator[AnyType, AnyType, None]:
-        nonlocal result, error, future
+        nonlocal error, future
         try:
             if main_tid == threading.get_ident():
                 raise RuntimeError("sync() called from thread of running loop")
@@ -426,11 +438,12 @@ def sync(
             if timeout is not None:
                 awaitable = wait_for(awaitable, timeout)
             future = asyncio.ensure_future(awaitable)
-            result = yield future
+            future.add_done_callback(done)
         except Exception as exception:
             error = exception
         finally:
-            e.set()
+            if future is None:
+                e.set()
 
     def cancel() -> None:
         if future is not None:

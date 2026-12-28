@@ -138,6 +138,30 @@ def test_sync_timeout(loop_in_thread):
         sync(loop_in_thread, asyncio.sleep, 0.5, callback_timeout="50ms")
 
 
+def test_sync_cancelled_error(loop_in_thread):
+    # https://github.com/dask/distributed/issues/8514
+    async def f():
+        raise asyncio.CancelledError()
+
+    with pytest.raises(asyncio.CancelledError):
+        sync(loop_in_thread, f)
+    assert sync(loop_in_thread, asyncio.sleep, 0, "ok") == "ok"
+
+
+class MyBaseException(BaseException):
+    pass
+
+
+def test_sync_base_exception(loop_in_thread):
+    async def f():
+        raise MyBaseException()
+
+    # The timeout stops the test from hanging if the error is lost
+    with pytest.raises(MyBaseException):
+        sync(loop_in_thread, f, callback_timeout=5)
+    assert sync(loop_in_thread, asyncio.sleep, 0, "ok") == "ok"
+
+
 def test_sync_closed_loop():
     async def get_loop():
         return IOLoop.current()
