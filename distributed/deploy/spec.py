@@ -398,24 +398,35 @@ class SpecCluster(Cluster):
     def _update_worker_status(self, op, msg):
         if op == "remove":
             name = self.scheduler_info["workers"][msg]["name"]
+            names = {name}
+            for spec_name, spec in self.worker_spec.items():
+                group = {str(spec_name) + suffix for suffix in spec.get("group", ())}
+                if name in group:
+                    name, names = spec_name, group
+                    break
 
             def f():
                 if (
                     name in self.workers
                     and msg not in self.scheduler_info["workers"]
                     and not any(
-                        d["name"] == name
+                        d["name"] in names
                         for d in self.scheduler_info["workers"].values()
                     )
                 ):
                     self._futures.add(asyncio.ensure_future(self.workers[name].close()))
                     del self.workers[name]
 
-            delay = parse_timedelta(
-                dask.config.get("distributed.deploy.lost-worker-timeout")
-            )
-
-            asyncio.get_running_loop().call_later(delay, f)
+            # A timer for each worker of a group could close the job's replacement
+            if not any(
+                d["name"] in names
+                for addr, d in self.scheduler_info["workers"].items()
+                if addr != msg
+            ):
+                delay = parse_timedelta(
+                    dask.config.get("distributed.deploy.lost-worker-timeout")
+                )
+                asyncio.get_running_loop().call_later(delay, f)
         super()._update_worker_status(op, msg)
 
     def __await__(self: Self) -> Generator[Any, Any, Self]:
