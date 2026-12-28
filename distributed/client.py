@@ -1510,22 +1510,29 @@ class Client(SyncMethodMixin):
 
         return self
 
+    def _cancel_futures_on_disconnect(self, scheduler_close_reason: str | None) -> None:
+        if scheduler_close_reason is None:
+            reason = "scheduler-connection-lost"
+            msg = (
+                "Client lost the connection to the scheduler. "
+                "Please check your connection and re-run your work."
+            )
+        else:
+            reason = scheduler_close_reason
+            msg = "The scheduler was closed. Please re-run your work."
+        with self._refcount_lock:
+            for state in self.futures.values():
+                state.cancel(reason=reason, msg=msg)
+            self.futures.clear()
+
     @log_errors
-    async def _reconnect(self):
+    async def _reconnect(self, scheduler_close_reason: str | None = None):
         assert self.scheduler_comm.comm.closed()
 
         self.status = "connecting"
         self.scheduler_comm = None
 
-        for st in self.futures.values():
-            st.cancel(
-                reason="scheduler-connection-lost",
-                msg=(
-                    "Client lost the connection to the scheduler. "
-                    "Please check your connection and re-run your work."
-                ),
-            )
-        self.futures.clear()
+        self._cancel_futures_on_disconnect(scheduler_close_reason)
 
         timeout = self._timeout
         deadline = time() + timeout
@@ -1568,12 +1575,14 @@ class Client(SyncMethodMixin):
                 await wait_for(self._update_scheduler_info(), timeout)
             else:
                 await self._update_scheduler_info()
+            versions = version_module.get_versions()
+            versions["features"] = {"scheduler-close-reason": True}
             await comm.write(
                 {
                     "op": "register-client",
                     "client": self.id,
                     "reply": False,
-                    "versions": version_module.get_versions(),
+                    "versions": versions,
                 }
             )
         except Exception:
@@ -1736,6 +1745,7 @@ class Client(SyncMethodMixin):
     @log_errors
     async def _handle_report(self):
         """Listen to scheduler"""
+        scheduler_close_reason = None
         try:
             while True:
                 if self.scheduler_comm is None:
@@ -1752,12 +1762,17 @@ class Client(SyncMethodMixin):
                         ):
                             # Don't attempt to reconnect if cluster are already closed.
                             # Instead close down the client.
+                            if scheduler_close_reason is not None:
+                                self._cancel_futures_on_disconnect(
+                                    scheduler_close_reason
+                                )
                             await self._close()
                             return
                         logger.info("Client report stream closed to scheduler")
                         logger.info("Reconnecting...")
                         self.status = "connecting"
-                        await self._reconnect()
+                        await self._reconnect(scheduler_close_reason)
+                        scheduler_close_reason = None
                         continue
                     else:
                         break
@@ -1774,6 +1789,10 @@ class Client(SyncMethodMixin):
 
                     op = msg.pop("op")
 
+                    if op == "stream-closed" and "reason" in msg:
+                        # Read on until the comm closes, as without a reason.
+                        scheduler_close_reason = msg["reason"]
+                        continue
                     if op == "close" or op == "stream-closed":
                         breakout = True
                         break

@@ -225,14 +225,24 @@ class ClientState:
     #: Output of :func:`distributed.versions.get_versions` on the client
     versions: dict[str, Any]
 
+    #: Protocol features the client advertised when it registered
+    features: dict[str, Any]
+
     __slots__ = tuple(__annotations__)
 
-    def __init__(self, client: str, *, versions: dict[str, Any] | None = None):
+    def __init__(
+        self,
+        client: str,
+        *,
+        versions: dict[str, Any] | None = None,
+        features: dict[str, Any] | None = None,
+    ):
         self.client_key = client
         self._hash = hash(client)
         self.wants_what = set()
         self.last_seen = time()
         self.versions = versions or {}
+        self.features = features or {}
 
     def __hash__(self) -> int:
         return self._hash
@@ -4538,8 +4548,29 @@ class Scheduler(SchedulerState, ServerNode):
         if self.jupyter:
             await self._jupyter_server_application._cleanup()
 
-        for comm in self.client_comms.values():
-            comm.abort()
+        # Prevent clients from reconnecting while the final notices are flushed.
+        self._stop_listeners()
+
+        async def close_client_comm(comm: BatchedSend) -> None:
+            try:
+                comm.send({"op": "stream-closed", "reason": reason})
+                # Bound the flush so an unresponsive client cannot stall shutdown.
+                await wait_for(comm.close(), timeout=1 if timeout is None else timeout)
+            except (CommClosedError, TimeoutError):
+                pass
+            except Exception:
+                logger.exception("Failed to send scheduler close reason to client")
+            finally:
+                comm.abort()
+
+        client_closes = []
+        for client, comm in self.client_comms.items():
+            state = self.clients.get(client)
+            if state and state.features.get("scheduler-close-reason"):
+                client_closes.append(close_client_comm(comm))
+            else:
+                comm.abort()
+        await asyncio.gather(*client_closes)
 
         await self.rpc.close()
 
@@ -5915,7 +5946,9 @@ class Scheduler(SchedulerState, ServerNode):
         comm.name = "Scheduler->Client"
         logger.info("Receive client connection: %s", client)
         self.log_event(["all", client], {"action": "add-client", "client": client})
-        self.clients[client] = ClientState(client, versions=versions)
+        versions = dict(versions or {})
+        features = versions.pop("features", {})
+        self.clients[client] = ClientState(client, versions=versions, features=features)
         self._client_connections_added_total += 1
 
         for plugin in list(self.plugins.values()):
