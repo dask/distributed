@@ -992,7 +992,7 @@ class Client(SyncMethodMixin):
     loop
         The event loop
     timeout: int (defaults to configuration ``distributed.comm.timeouts.connect``)
-        Timeout duration for initial connection to the scheduler
+        Timeout for establishing the initial scheduler connection, including the Dask handshake
     set_as_default: bool (True)
         Use this Client as the global dask scheduler
     scheduler_file: string (optional)
@@ -1561,7 +1561,10 @@ class Client(SyncMethodMixin):
 
         try:
             comm = await connect(
-                self.scheduler.address, timeout=timeout, **self.connection_args
+                self.scheduler.address,
+                timeout=timeout,
+                _timeout_handshake=timeout is not None,
+                **self.connection_args,
             )
             comm.name = "Client->Scheduler"
             if timeout is not None:

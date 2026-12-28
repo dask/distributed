@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import array
 import asyncio
+import builtins
 import concurrent.futures
 import functools
 import gc
@@ -5914,6 +5915,21 @@ async def test_client_timeout_2():
         stop = time()
         assert c.status == "closed"
         assert stop - start < 1
+
+
+@gen_cluster(nthreads=[], scheduler_kwargs={"dashboard_address": "127.0.0.1:0"})
+async def test_client_times_out_on_dashboard_port(s):
+    address = f"tcp://127.0.0.1:{s.http_server.port}"
+    with dask.config.set({"distributed.comm.timeouts.connect": "500ms"}):
+        client = Client(address, asynchronous=True, set_as_default=False)
+        try:
+            with pytest.raises(
+                builtins.TimeoutError, match="waiting for Dask handshake"
+            ):
+                await asyncio.wait_for(client, timeout=5)
+            assert client.status == "closed"
+        finally:
+            await client.close()
 
 
 @pytest.mark.parametrize("direct", [True, False])

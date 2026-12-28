@@ -1144,6 +1144,32 @@ async def test_handshake_slow_comm(tcp, monkeypatch):
 
 
 @gen_test()
+async def test_cancel_during_timed_handshake_closes_stream(tcp):
+    connected = asyncio.get_running_loop().create_future()
+
+    def accept(reader, writer):
+        connected.set_result((reader, writer))
+
+    async with await asyncio.start_server(accept, "127.0.0.1", 0) as server:
+        port = server.sockets[0].getsockname()[1]
+        task = asyncio.create_task(
+            connect(f"tcp://127.0.0.1:{port}", _timeout_handshake=True)
+        )
+        reader, writer = await connected
+        try:
+            # Wait until the client has written its handshake, but never reply.
+            assert await reader.read(1)
+            task.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await task
+            await wait_for(reader.read(), timeout=5)
+            assert reader.at_eof()
+        finally:
+            writer.close()
+            await writer.wait_closed()
+
+
+@gen_test()
 async def test_stop_listener_during_handle_stream(tcp):
     """The listener is stopped after a connection has been accepted, but before the
     server could start handling it. The accepted stream must be closed, so that the
