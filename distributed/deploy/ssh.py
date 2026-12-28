@@ -120,26 +120,12 @@ class Worker(Process):
         if not self.remote_python:
             self.remote_python = sys.executable
 
-        cmd = " ".join(
-            [
-                set_env,
-                self.remote_python,
-                "-m",
-                "distributed.cli.dask_spec",
-                self.scheduler,
-                "--spec",
-                "'{}'".format(
-                    dumps(
-                        {
-                            i: {"cls": self.worker_class, "opts": {**self.kwargs}}
-                            for i in range(self.n_workers)
-                        }
-                    )
-                ),
-            ]
-        )
-
-        self.proc = await self.connection.create_process(cmd)
+        spec = {
+            i: {"cls": self.worker_class, "opts": self.kwargs}
+            for i in range(self.n_workers)
+        }
+        cmd = f"{set_env} {self.remote_python} -m distributed.cli.dask_spec {self.scheduler} --spec -"
+        self.proc = await self.connection.create_process(cmd, input=dumps(spec))
 
         # We watch stderr in order to get the address, then we return
         started_workers = 0
@@ -209,19 +195,9 @@ class Scheduler(Process):
                     "Scheduler failed to set DASK_INTERNAL_INHERIT_CONFIG variable "
                 )
 
-        cmd = " ".join(
-            [
-                set_env,
-                self.remote_python,
-                "-m",
-                "distributed.cli.dask_spec",
-                "--spec",
-                "'{}'".format(
-                    dumps({"cls": "distributed.Scheduler", "opts": self.kwargs})
-                ),
-            ]
-        )
-        self.proc = await self.connection.create_process(cmd)
+        spec = {"cls": "distributed.Scheduler", "opts": self.kwargs}
+        cmd = f"{set_env} {self.remote_python} -m distributed.cli.dask_spec --spec -"
+        self.proc = await self.connection.create_process(cmd, input=dumps(spec))
 
         # We watch stderr in order to get the address, then we return
         while True:

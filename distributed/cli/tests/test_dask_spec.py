@@ -78,6 +78,31 @@ async def test_file(c, s, tmp_path):
         assert w["nthreads"] == 3
 
 
+@gen_cluster(client=True, nthreads=[])
+async def test_spec_stdin(c, s):
+    name = "worker's name"
+    worker = await asyncio.create_subprocess_exec(
+        sys.executable,
+        "-m",
+        "distributed.cli.dask_spec",
+        s.address,
+        "--spec",
+        "-",
+        stdin=subprocess.PIPE,
+    )
+    try:
+        spec = {"cls": "distributed.Worker", "opts": {"name": name, "nthreads": 1}}
+        worker.stdin.write(json.dumps(spec).encode())
+        await worker.stdin.drain()
+        worker.stdin.close()
+        await c.wait_for_workers(1)
+        info = await c.scheduler.identity()
+        assert [w["name"] for w in info["workers"].values()] == [name]
+    finally:
+        worker.terminate()
+        await worker.wait()
+
+
 def test_errors():
     with popen(
         [
