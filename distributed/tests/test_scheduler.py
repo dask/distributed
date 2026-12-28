@@ -4119,7 +4119,6 @@ async def test_gather_on_worker_duplicate_task(client, s, a, b, c):
 @gen_cluster(
     client=True,
     nthreads=[("127.0.0.1", 1)] * 3,
-    scheduler_kwargs={"timeout": "100ms"},
     config=NO_AMM,
 )
 async def test_rebalance_dead_recipient(client, s, a, b, c):
@@ -4134,7 +4133,13 @@ async def test_rebalance_dead_recipient(client, s, a, b, c):
     x_ts = s.tasks[x.key]
     y_ts = s.tasks[y.key]
     await c.close()
-    assert s.workers.keys() == {a.address, b.address}
+    await async_poll_for(lambda: s.workers.keys() == {a.address, b.address})
+
+    # Give up quickly on c, but reuse open connections to a and b so that a slow
+    # event loop can't make them time out too
+    for ws in (a_ws, b_ws):
+        await s.rpc(ws.address).identity()
+    s.rpc.timeout = 0.1
 
     out = await s._rebalance_move_data(
         [(a_ws, b_ws, x_ts), (a_ws, c_ws, y_ts)], stimulus_id="test"
