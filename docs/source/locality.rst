@@ -121,79 +121,66 @@ of those as valid inputs:
    client.submit(f, x, workers='127.0.0.1:55852')
    client.submit(f, x, workers=['192.168.1.101', '192.168.1.100'])
 
-For more complex computations, such as occur with dask collections like
-dask.dataframe or dask.delayed, we sometimes want to specify that certain parts
-of the computation run on certain workers while other parts run on other
-workers.
+The same keywords can be passed to ``compute`` and ``persist``, in which case
+they apply to all of the tasks of the given collections:
 
 .. code-block:: python
+
+   future = client.compute(z, workers='127.0.0.1')
+   df = client.persist(df, workers=['192.168.1.101', '192.168.1.100'])
+
+``workers=`` in ``compute`` and ``persist`` does *not* accept a dictionary
+mapping collections to workers.  To restrict only certain parts of a
+computation to certain workers, for example when working with dask collections
+like dask.dataframe or dask.delayed, use :func:`dask.annotate` when
+constructing the collections:
+
+.. code-block:: python
+
+   import dask
 
    x = delayed(f)(1)
    y = delayed(f)(2)
-   z = delayed(g)(x, y)
 
-   future = client.compute(z, workers={z: '127.0.0.1',
-                                       x: '192.168.0.1'})
+   with dask.annotate(workers='127.0.0.1'):
+       z = delayed(g)(x, y)
 
-Here the values of the dictionary are of the same form as before, a host, a
-host:port pair, or a list of these.  The keys in this case are either dask
-collections or tuples of dask collections.  All of the *final* keys of these
-collections will run on the specified machines; dependencies can run anywhere
-unless they are also listed in ``workers=``.  We explore this through a set of
-examples:
+   future = client.compute(z)
 
-The computation ``z = f(x, y)`` runs on the host ``127.0.0.1``.  The other
-two computations for ``x`` and ``y`` can run anywhere.
+Here the computation ``z = g(x, y)`` runs on the host ``127.0.0.1``.  The other
+two computations for ``x`` and ``y`` can run anywhere.  The values passed to
+``workers=`` take the same form as before: a host, a host:port pair, or a list
+of these.
 
-.. code-block:: python
-
-   future = client.compute(z, workers={z: '127.0.0.1'})
-
-
-The computations for both ``z`` and ``x`` must run on ``127.0.0.1``
+Annotations apply to every task created inside the ``with`` block, so use
+nested or sequential blocks to place different parts of the computation on
+different workers:
 
 .. code-block:: python
 
-   future = client.compute(z, workers={z: '127.0.0.1',
-                                       x: '127.0.0.1'})
+   with dask.annotate(workers='192.168.0.1'):
+       x = delayed(f)(1)
 
-Use a tuple to group collections.  This is shorthand for the above.
+   with dask.annotate(workers='127.0.0.1'):
+       z = delayed(g)(x, y)
 
-.. code-block:: python
-
-   future = client.compute(z, workers={(x, y): '127.0.0.1'})
-
-Recall that all options for ``workers=`` in ``scatter/submit/map`` hold here as
-well.
+Set ``allow_other_workers=True`` in the annotation to make these loose
+restrictions rather than hard requirements:
 
 .. code-block:: python
 
-   future = client.compute(z, workers={(x, y): ['192.168.1.100', '192.168.1.101:9999']})
+   with dask.annotate(workers='127.0.0.1', allow_other_workers=True):
+       z = delayed(g)(x, y)
 
-Set ``allow_other_workers=True`` to make these loose restrictions rather than
-hard requirements.
+   future = client.compute(z)
 
-.. code-block:: python
-
-   future = client.compute(z, workers={(x, y): '127.0.0.1'},
-                           allow_other_workers=True)
-
-Provide a collection to ``allow_other_workers=[...]`` to say that
-the keys for only some of the collections are loose.  In the case below ``z``
-*must* run on ``127.0.0.1`` while ``x`` *should* run on ``127.0.0.1`` but can
-run elsewhere if necessary:
+This works with any dask collection, for example when reading a dataframe:
 
 .. code-block:: python
 
-   future = client.compute(z, workers={(x, y): '127.0.0.1'},
-                           allow_other_workers=[x])
+   with dask.annotate(workers='127.0.0.1'):
+       df = dd.read_csv('s3://...')
 
-This works fine with ``persist`` and with any dask collection (any object with
-a ``.__dask_graph__()`` method):
-
-.. code-block:: python
-
-   df = dd.read_csv('s3://...')
-   df = client.persist(df, workers={df: ...})
+   df = client.persist(df)
 
 See the :doc:`efficiency <efficiency>` page to learn about best practices.
