@@ -13,6 +13,8 @@ from dask import delayed
 
 from distributed import (
     Client,
+    Scheduler,
+    Worker,
     as_completed,
     get_client,
     get_worker,
@@ -112,6 +114,37 @@ async def test_scatter_singleton(c, s, a, b):
             assert future.type == np.ndarray
 
     await c.submit(func)
+
+
+@pytest.mark.parametrize("asynchronous", [False, True])
+@gen_cluster(client=True, nthreads=[("127.0.0.1", 2)])
+async def test_future_result_local(c, s, a, asynchronous):
+    """A worker should not serialize a task result it already holds (GH #8086)."""
+
+    def fetch():
+        future = get_client().submit(object, pure=False)
+        return future.result() is get_worker().data[future.key]
+
+    async def fetch_async():
+        future = get_client().submit(object, pure=False)
+        return await future is get_worker().data[future.key]
+
+    assert await c.submit(fetch_async if asynchronous else fetch)
+
+
+@gen_cluster(client=True, nthreads=[("127.0.0.1", 2)])
+async def test_gather_from_worker_different_scheduler(c, s, a):
+    """A matching key on a worker of another cluster is not a local result."""
+
+    def fetch(address):
+        local = get_client().submit(inc, 1, key="same-key")
+        assert local.result() == 2
+        with Client(address, set_as_default=False) as other:
+            remote = other.submit(inc, 2, key="same-key")
+            return remote.result(), other.gather(remote)
+
+    async with Scheduler(port=0, dashboard_address=":0") as s2, Worker(s2.address):
+        assert await c.submit(fetch, s2.address) == (3, 3)
 
 
 @gen_cluster(client=True, nthreads=[("127.0.0.1", 1)] * 2)
