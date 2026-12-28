@@ -164,6 +164,13 @@ class Actor(TaskRef):
 
         attr = getattr(self._cls, key)
 
+        if self._worker is None and self._client is None:
+            raise ValueError(
+                f"{self!r} found no Client to talk to its worker. Create the "
+                "Client with set_as_default=True, or use the actor inside "
+                "`with client.as_current():`"
+            )
+
         if callable(attr):
 
             @functools.wraps(attr)
