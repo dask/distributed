@@ -667,6 +667,17 @@ async def test_gather_skip(c, s, a):
 
 
 @gen_cluster(client=True)
+async def test_gather_skip_nested(c, s, a, b):
+    # https://github.com/dask/distributed/issues/7338
+    x = c.submit(div, 1, 0)
+    y = c.submit(inc, 1)
+    z = c.submit(div, 2, 0, key=("div", 2))
+
+    result = await c.gather([[x, y], y, x, z, [1, 2]], errors="skip")
+    assert result == [[None, 2], 2, [1, 2]]
+
+
+@gen_cluster(client=True)
 async def test_limit_concurrent_gathering(c, s, a, b):
     futures = c.map(inc, range(100))
     await c.gather(futures)

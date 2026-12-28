@@ -2447,7 +2447,14 @@ class Client(SyncMethodMixin):
                 break
 
         if bad_data and errors == "skip" and isinstance(unpacked, list):
-            unpacked = [f for f in unpacked if f not in bad_data]
+            # Drop failed futures from the top level of the list only. A
+            # nested container keeps None for its failed futures, as a dict
+            # does. Items that are not futures can be unhashable.
+            unpacked = [
+                u
+                for u, f in zip(unpacked, futures)
+                if not (isinstance(f, Future) and f.key in bad_data)
+            ]
 
         data.update(response["data"])
         result = pack_data(unpacked, merge(data, bad_data))
