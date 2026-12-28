@@ -27,6 +27,8 @@ for more information on RabbitMQ and how to consume the messages.
 .. code-block:: python
 
    import json
+
+   import click
    from distributed.diagnostics.plugin import SchedulerPlugin
    import pika
 
@@ -67,6 +69,8 @@ stored in the scheduler you can do this by passing and storing a reference to
 the scheduler as so:
 
 .. code-block:: python
+
+   import click
 
    from distributed.diagnostics.plugin import SchedulerPlugin
 
