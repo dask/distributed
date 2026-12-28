@@ -536,3 +536,14 @@ async def test_shutdown_scheduler():
         assert isinstance(s, Scheduler)
 
     assert s.status == Status.closed
+
+
+@gen_test()
+async def test_close_after_scheduler_closed():
+    cluster = await SpecCluster(scheduler=scheduler, asynchronous=True)
+    await cluster.scheduler.close()
+
+    with dask.config.set({"distributed.comm.timeouts.connect": 30}):
+        await asyncio.wait_for(cluster.close(), timeout=5)
+
+    assert cluster.status == Status.closed
