@@ -6164,6 +6164,48 @@ async def test_map_large_kwargs_in_graph(c, s, a, b):
 
 
 @gen_cluster(client=True)
+async def test_map_large_kwargs_execute_and_no_collision(c, s, a, b):
+    payload_1 = b"1" * 200_000
+    payload_2 = b"2" * 200_000
+
+    def extract(i, data):
+        return (i, data[:1], len(data))
+
+    f1 = c.map(extract, [1, 2, 3], data=payload_1)
+    f2 = c.map(extract, [4, 5], data=payload_2)
+    r1, r2 = await c.gather([f1, f2])
+    assert r1 == [(1, b"1", 200_000), (2, b"1", 200_000), (3, b"1", 200_000)]
+    assert r2 == [(4, b"2", 200_000), (5, b"2", 200_000)]
+
+    # Pure calls with the same large kwarg share a single DataNode key.
+    f3 = c.map(extract, [6], data=payload_1, pure=True)
+    f4 = c.map(extract, [7], data=payload_1, pure=True)
+    r3, r4 = await c.gather([f3, f4])
+    assert r3 == [(6, b"1", 200_000)]
+    assert r4 == [(7, b"1", 200_000)]
+    data_node_keys = [
+        k for k, ts in s.tasks.items() if ts.run_spec and ts.run_spec.data_producer
+    ]
+    assert len(data_node_keys) == 2
+
+    # Impure calls use distinct DataNode keys so payloads cannot alias.
+    f5 = c.map(extract, [8], data=payload_1, pure=False)
+    f6 = c.map(extract, [9], data=payload_1, pure=False)
+    r5, r6 = await c.gather([f5, f6])
+    assert r5 == [(8, b"1", 200_000)]
+    assert r6 == [(9, b"1", 200_000)]
+    data_node_keys_after = [
+        k for k, ts in s.tasks.items() if ts.run_spec and ts.run_spec.data_producer
+    ]
+    assert len(data_node_keys_after) == 4
+
+    # Batched map with large kwarg also succeeds end-to-end.
+    f7 = c.map(extract, [10, 11, 12], data=payload_2, batch_size=2)
+    r7 = await c.gather(f7)
+    assert r7 == [(10, b"2", 200_000), (11, b"2", 200_000), (12, b"2", 200_000)]
+
+
+@gen_cluster(client=True)
 async def test_retry(c, s, a, b):
     def f():
         assert dask.config.get("foo")

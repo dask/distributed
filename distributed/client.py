@@ -949,7 +949,10 @@ class _MapExpr(Expr):
             dsk = {}
             for k, v in self.kwargs.items():
                 if sizeof(v) > 1e5:
-                    vv = DataNode(k, v)
+                    dn_key = (
+                        f"{k}-{tokenize(v)}" if self.pure else f"{k}-{uuid.uuid4().hex}"
+                    )
+                    vv = DataNode(dn_key, v)
                     kwargs2[k] = vv.ref()
                     dsk[vv.key] = vv
                 else:
@@ -2322,7 +2325,13 @@ class Client(SyncMethodMixin):
         if workers is not None and not isinstance(workers, (list, set)):
             raise TypeError("Workers must be a list or set of workers or None")
 
-        internal_priority = dict(zip(keys, range(len(keys))))
+        internal_priority: dict[Any, int] | None
+        if kwargs and any(sizeof(v) > 1e5 for v in kwargs.values()):
+            # Let the scheduler compute priorities via dask.order.order so that
+            # DataNode tasks synthesized in _MapExpr._layer receive priorities.
+            internal_priority = None
+        else:
+            internal_priority = dict(zip(keys, range(len(keys))))
 
         futures = self._graph_to_futures(
             expr,
