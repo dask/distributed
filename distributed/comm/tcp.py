@@ -54,6 +54,25 @@ logger = logging.getLogger(__name__)
 C_INT_MAX = 256 ** ctypes.sizeof(ctypes.c_int) // 2 - 1
 MAX_BUFFER_SIZE = MEMORY_LIMIT / 2
 
+_HTTP_METHODS = (
+    b"GET ",
+    b"HEAD ",
+    b"POST ",
+    b"PUT ",
+    b"DELETE ",
+    b"CONNECT ",
+    b"OPTIONS ",
+    b"TRACE ",
+    b"PATCH ",
+)
+_HTTP_BODY = b"This is a Dask TCP communication port, not an HTTP endpoint.\n"
+_HTTP_HEADERS = (
+    b"HTTP/1.1 400 Bad Request\r\n"
+    b"Content-Type: text/plain; charset=utf-8\r\n"
+    b"Connection: close\r\n"
+    b"Content-Length: %d\r\n\r\n" % len(_HTTP_BODY)
+)
+
 
 def set_tcp_timeout(comm):
     """
@@ -163,6 +182,8 @@ class TCP(Comm):
         dask.config.get("distributed.comm.shard")
     )
     stream: IOStream | None
+    _check_for_http: bool = False
+    _first_header: bytes | None = None
 
     def __init__(
         self,
@@ -222,7 +243,10 @@ class TCP(Comm):
         try:
             # Don't store multiple numpy or parquet buffers into the same buffer, or
             # none will be released until all are released.
-            frames_nosplit_nbytes_bin = await stream.read_bytes(fmt_size)
+            if self._first_header is None:
+                frames_nosplit_nbytes_bin = await stream.read_bytes(fmt_size)
+            else:
+                frames_nosplit_nbytes_bin, self._first_header = self._first_header, None
             (frames_nosplit_nbytes,) = struct.unpack(fmt, frames_nosplit_nbytes_bin)
             frames_nosplit = await read_bytes_rw(stream, frames_nosplit_nbytes)
             frames, buffers_nbytes = unpack_frames(frames_nosplit, partial=True)
@@ -276,6 +300,17 @@ class TCP(Comm):
         frames, frames_nbytes, frames_nbytes_total = _add_frames_header(frames)
 
         try:
+            # Both peers normally write their handshake first. On the listener,
+            # check the peer's header before sending any binary data to a browser.
+            if self._check_for_http:
+                self._check_for_http = False
+                header = await stream.read_bytes(struct.calcsize("Q"))
+                if header.startswith(_HTTP_METHODS):
+                    body = b"" if header.startswith(b"HEAD ") else _HTTP_BODY
+                    await stream.write(_HTTP_HEADERS + body)
+                    raise CommClosedError("Received an HTTP request on a Dask TCP port")
+                self._first_header = header
+
             # trick to enqueue all frames for writing beforehand
             for each_frame_nbytes, each_frame in zip(frames_nbytes, frames):
                 if each_frame_nbytes:
@@ -668,6 +703,7 @@ class BaseTCPListener(BaseListener, RequireEncryptionMixin):
         local_address = self.prefix + get_stream_address(stream)
         comm = self.comm_class(stream, local_address, address, self.deserialize)
         comm.allow_offload = self.allow_offload
+        comm._check_for_http = not self.encrypted
 
         try:
             await self.on_connection(comm)

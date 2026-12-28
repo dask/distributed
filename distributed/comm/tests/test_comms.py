@@ -44,6 +44,7 @@ from distributed.protocol import Serialized, deserialize, serialize, to_serializ
 from distributed.protocol.utils_test import get_host_array
 from distributed.utils import get_ip, get_ipv6, get_mp_context, wait_for
 from distributed.utils_test import (
+    captured_logger,
     gen_test,
     get_cert,
     get_client_ssl_context,
@@ -365,6 +366,80 @@ def test_get_local_address_for(tcp):
 #
 # Test concrete transport APIs
 #
+
+
+@pytest.mark.parametrize(
+    "method",
+    [
+        b"GET",
+        b"HEAD",
+        b"POST",
+        b"PUT",
+        b"DELETE",
+        b"CONNECT",
+        b"OPTIONS",
+        b"TRACE",
+        b"PATCH",
+    ],
+)
+@gen_test()
+async def test_tcp_listener_http_request(tcp, method):
+    handle_comm_called = False
+
+    async def handle_comm(comm):
+        nonlocal handle_comm_called
+        handle_comm_called = True
+
+    async with tcp.TCPListener("127.0.0.1", handle_comm) as listener:
+        reader, writer = await asyncio.open_connection(*listener.get_host_port())
+        try:
+            target = b"localhost:443" if method == b"CONNECT" else b"/"
+            writer.write(
+                method
+                + b" "
+                + target
+                + b" HTTP/1.1\r\nHost: localhost\r\nAccept: text/html\r\n\r\n"
+            )
+            await writer.drain()
+            response = await wait_for(reader.read(), timeout=5)
+            assert reader.at_eof()
+        finally:
+            writer.close()
+            await writer.wait_closed()
+
+    assert not handle_comm_called
+    headers, body = response.split(b"\r\n\r\n", 1)
+    assert headers.splitlines()[0] == b"HTTP/1.1 400 Bad Request"
+    assert b"Connection: close" in headers.splitlines()
+    expected = b"This is a Dask TCP communication port, not an HTTP endpoint.\n"
+    # HEAD advertises the same length as GET but sends no response body.
+    assert b"Content-Length: %d" % len(expected) in headers.splitlines()
+    assert body == (b"" if method == b"HEAD" else expected)
+
+
+@pytest.mark.parametrize("prefix", [b"", b"GET /"])
+@gen_test(timeout=5)
+async def test_tcp_listener_disconnect_before_header(tcp, prefix):
+    async def handle_comm(comm):
+        pytest.fail("Unexpected call to the comm handler")
+
+    with (
+        captured_logger("distributed.comm.tcp") as listener_log,
+        captured_logger("tornado.application", "ERROR") as errors,
+    ):
+        async with tcp.TCPListener("127.0.0.1", handle_comm) as listener:
+            _, writer = await asyncio.open_connection(*listener.get_host_port())
+            if prefix:
+                writer.write(prefix)
+                await writer.drain()
+            writer.close()
+            await writer.wait_closed()
+
+            # Closing the client doesn't wait for the listener to process EOF.
+            while "closed before handshake completed" not in listener_log.getvalue():
+                assert not errors.getvalue()
+                await asyncio.sleep(0.01)
+            assert not errors.getvalue()
 
 
 @gen_test()
