@@ -136,6 +136,29 @@ async def test_cluster_dump_story(c, s, a, b, tmp_path):
         assert_story(task_story, a.state.story(k) + b.state.story(k))
 
 
+@pytest.mark.parametrize("fmt, suffix", [("msgpack", ".msgpack.gz"), ("yaml", ".yaml")])
+@gen_cluster(client=True)
+async def test_cluster_dump_tuple_key_story(c, s, a, b, tmp_path, fmt, suffix):
+    key = ("partition", (1, 2))
+    first = c.submit(inc, 1, key="source")
+    future = c.submit(inc, first, key=key)
+    await future
+    path = tmp_path / "dump"
+    await c.dump_cluster_state(path, format=fmt)
+    dump = DumpArtefact.from_url(str(path) + suffix)
+
+    for stories, live in (
+        (dump.scheduler_story(key), s.story(key)),
+        (dump.worker_story(key), a.state.story(key) + b.state.story(key)),
+    ):
+        assert key in stories
+        assert stories.keys() == {event[0] for event in live}
+        for task_key, events in stories.items():
+            assert [event[-2:] for event in events] == [
+                event[-2:] for event in live if event[0] == task_key
+            ]
+
+
 @gen_cluster(client=True)
 async def test_cluster_dump_to_yamls(c, s, a, b, tmp_path):
     futs = c.map(inc, range(2))
