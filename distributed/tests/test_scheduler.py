@@ -933,6 +933,23 @@ async def test_feed(s, a, b):
     await comm.close()
 
 
+@gen_cluster(nthreads=[])
+async def test_subscribe_worker_status_twice(s):
+    comms = [await connect(s.address) for _ in range(2)]
+    for comm in comms:
+        await comm.write({"op": "subscribe_worker_status"})
+        await comm.read()
+
+    async with Worker(s.address) as w:
+        for comm in comms:
+            [(op, msg)] = await comm.read()
+            assert op == "add"
+            assert list(msg["workers"]) == [w.address]
+
+    for comm in comms:
+        await comm.close()
+
+
 @gen_cluster()
 async def test_feed_setup_teardown(s, a, b):
     def setup(scheduler):
