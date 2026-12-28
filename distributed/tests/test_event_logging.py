@@ -417,3 +417,24 @@ async def test_log_event_plugin_multiple_topics(c, s, a, b):
 
     assert ("foo", 123) in s._recorded_events
     assert ("bar", 123) in s._recorded_events
+
+
+@gen_cluster(client=True, nthreads=[("", 1)])
+async def test_log_event_recursive_object(c, s, a):
+    inf_list: list = []
+    inf_list.append(inf_list)
+
+    with pytest.raises(TypeError, match="msgpack"):
+        await c.log_event("inf", inf_list)
+
+    def log_recursive():
+        inf: list = []
+        inf.append(inf)
+        get_worker().log_event("inf", inf)
+
+    with pytest.raises(TypeError, match="msgpack"):
+        await c.submit(log_recursive)
+
+    # Worker remains responsive and can still log valid events
+    await c.submit(lambda: get_worker().log_event("inf", "ok"))
+    assert [msg[1] for msg in s.get_events("inf")] == ["ok"]

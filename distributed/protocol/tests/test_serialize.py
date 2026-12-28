@@ -696,3 +696,35 @@ def test__is_msgpack_serializable():
     assert not _is_msgpack_serializable(C())
     assert not _is_msgpack_serializable({C(): "foo"})
     assert not _is_msgpack_serializable({"foo": C()})
+
+
+def test__is_dumpable_and_msgpack_serializable_cycles_and_shared_refs():
+    from distributed.protocol.serialize import _is_dumpable
+
+    # Self-referential list, dict, mutual cycle, and tuple containing a cycle
+    cyclic_list: list = []
+    cyclic_list.append(cyclic_list)
+
+    cyclic_dict: dict = {}
+    cyclic_dict["self"] = cyclic_dict
+
+    a: list = []
+    b: list = [a]
+    a.append(b)
+
+    cyclic_tuple = (cyclic_list,)
+
+    for obj in (cyclic_list, cyclic_dict, a, cyclic_tuple):
+        assert not _is_dumpable(obj)
+        assert not _is_msgpack_serializable(obj)
+
+    # Acyclic shared references (DAG) remain serializable
+    shared = [1, {"k": "v"}]
+    dag = {"left": shared, "right": [shared, shared]}
+    assert _is_dumpable(dag)
+    assert _is_msgpack_serializable(dag)
+
+    # Serialized/ToPickle leaves are accepted by _is_dumpable but not _is_msgpack_serializable
+    wrapped = {"payload": ToPickle(object())}
+    assert _is_dumpable(wrapped)
+    assert not _is_msgpack_serializable(wrapped)
