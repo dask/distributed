@@ -4,6 +4,7 @@ import asyncio
 import re
 import warnings
 from time import sleep
+from unittest.mock import Mock
 
 import pytest
 import tlz as toolz
@@ -207,6 +208,55 @@ async def test_restart():
         await client.restart()
         while len(cluster.workers) < 2:
             await asyncio.sleep(0.01)
+
+
+@gen_test()
+async def test_restart_does_not_reuse_lost_worker_timeout(monkeypatch):
+    cluster = SpecCluster(asynchronous=True, shutdown_on_close=False)
+    worker = ProcessInterface(name="worker")
+    await worker.start()
+    cluster.workers["worker"] = worker
+    cluster.scheduler_info = {"workers": {"old": {"name": "worker"}}}
+    scheduled = []
+
+    def record_timer(delay, callback):
+        timer = Mock(spec=asyncio.TimerHandle)
+        scheduled.append((delay, callback, timer))
+        return timer
+
+    try:
+        with monkeypatch.context() as context:
+            context.setattr(asyncio.get_running_loop(), "call_later", record_timer)
+            cluster._update_worker_status("remove", "old")
+            cluster._update_worker_status(
+                "add", {"workers": {"new": {"name": "worker"}}}
+            )
+            cluster._update_worker_status("remove", "new")
+
+        (
+            (first_delay, first_callback, first_timer),
+            (
+                second_delay,
+                second_callback,
+                second_timer,
+            ),
+        ) = scheduled
+        assert first_delay == second_delay
+
+        # The original deadline expires after a replacement has already come and gone.
+        if not first_timer.cancel.called:
+            first_callback()
+        assert cluster.workers == {"worker": worker}
+        assert not cluster._futures
+
+        # Permanent loss still triggers cleanup after a full grace period.
+        second_timer.cancel.assert_not_called()
+        second_callback()
+        await asyncio.gather(*cluster._futures)
+        assert not cluster.workers
+        assert worker.status == Status.closed
+    finally:
+        await cluster.close()
 
 
 @gen_test()

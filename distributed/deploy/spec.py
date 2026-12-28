@@ -7,7 +7,7 @@ import copy
 import logging
 import math
 import weakref
-from collections.abc import Awaitable, Generator
+from collections.abc import Awaitable, Generator, Hashable
 from contextlib import suppress
 from inspect import isawaitable
 from typing import TYPE_CHECKING, Any, ClassVar, TypeVar
@@ -267,6 +267,7 @@ class SpecCluster(Cluster):
         self._i = 0
         self.security = security or Security()
         self._futures = set()
+        self._lost_worker_timers: dict[Hashable, asyncio.TimerHandle] = {}
 
         if silence_logs:
             stack.enter_context(silence_logging_cmgr(level=silence_logs))
@@ -396,10 +397,20 @@ class SpecCluster(Cluster):
                 await asyncio.gather(*worker_futs)
 
     def _update_worker_status(self, op, msg):
-        if op == "remove":
+        if op == "add":
+            for worker in msg["workers"].values():
+                if (
+                    timer := self._lost_worker_timers.pop(worker["name"], None)
+                ) is not None:
+                    timer.cancel()
+        elif op == "remove":
             name = self.scheduler_info["workers"][msg]["name"]
+            # A previous absence of this worker name has its own deadline.
+            if (timer := self._lost_worker_timers.pop(name, None)) is not None:
+                timer.cancel()
 
             def f():
+                del self._lost_worker_timers[name]
                 if (
                     name in self.workers
                     and msg not in self.scheduler_info["workers"]
@@ -415,7 +426,9 @@ class SpecCluster(Cluster):
                 dask.config.get("distributed.deploy.lost-worker-timeout")
             )
 
-            asyncio.get_running_loop().call_later(delay, f)
+            self._lost_worker_timers[name] = asyncio.get_running_loop().call_later(
+                delay, f
+            )
         super()._update_worker_status(op, msg)
 
     def __await__(self: Self) -> Generator[Any, Any, Self]:
@@ -474,6 +487,9 @@ class SpecCluster(Cluster):
 
         self.__exit_stack.__exit__(None, None, None)
         await super()._close()
+        for timer in self._lost_worker_timers.values():
+            timer.cancel()
+        self._lost_worker_timers.clear()
 
     async def __aenter__(self):
         try:
