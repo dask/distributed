@@ -723,7 +723,6 @@ class Server:
             while not self.__stopped:
                 try:
                     msg = await comm.read()
-                    logger.debug("Message from %r: %s", address, msg)
                 except OSError as e:
                     if not self._is_finalizing():
                         logger.debug(
@@ -756,6 +755,10 @@ class Server:
                 serializers = msg.pop("serializers", None)
                 close_desired = msg.pop("close", False)
                 reply = msg.pop("reply", True)
+                # Formatting the payload can be expensive for large transfers.
+                logger.debug(
+                    "Message from %r: op=%.100s, nargs=%d", address, op, len(msg)
+                )
                 if op == "close":
                     if reply:
                         await comm.write("OK")
