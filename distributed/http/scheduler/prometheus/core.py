@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from collections.abc import Iterator
 from time import time
+from typing import ClassVar
 
 import prometheus_client
 import toolz
@@ -222,7 +223,7 @@ COLLECTORS = [
 
 
 class PrometheusHandler(RequestHandler):
-    _collectors = None
+    _collectors: ClassVar[tuple[PrometheusCollector, ...] | None] = None
 
     def __init__(self, *args, dask_server=None, **kwargs):
         super().__init__(*args, dask_server=dask_server, **kwargs)
@@ -234,12 +235,20 @@ class PrometheusHandler(RequestHandler):
                 _collector.server = self.server
             return
 
-        PrometheusHandler._collectors = tuple(
-            collector(self.server) for collector in COLLECTORS
-        )
-        # Register collectors
-        for instantiated_collector in PrometheusHandler._collectors:
-            prometheus_client.REGISTRY.register(instantiated_collector)
+        collectors = tuple(collector(self.server) for collector in COLLECTORS)
+        registered: list[PrometheusCollector] = []
+        # Registration collects metrics and may fail. Roll back any collectors
+        # registered so far and cache only once all succeed so later requests
+        # can retry cleanly without Duplicate timeseries errors.
+        try:
+            for instantiated_collector in collectors:
+                prometheus_client.REGISTRY.register(instantiated_collector)
+                registered.append(instantiated_collector)
+        except BaseException:
+            for instantiated_collector in reversed(registered):
+                prometheus_client.REGISTRY.unregister(instantiated_collector)
+            raise
+        PrometheusHandler._collectors = tuple(registered)
 
     def get(self):
         self.write(prometheus_client.generate_latest())
