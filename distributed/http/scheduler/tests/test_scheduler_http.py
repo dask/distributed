@@ -21,6 +21,7 @@ from distributed.utils_test import (
     div,
     fetch_metrics,
     fetch_metrics_body,
+    fetch_metrics_sample_names,
     gen_cluster,
     gen_test,
     inc,
@@ -147,6 +148,88 @@ async def test_prometheus(c, s, a, b):
     # request data twice since there once was a case where metrics got registered multiple times resulting in
     # prometheus_client errors
     await fetch_metrics(s.http_server.port, "dask_scheduler_")
+
+
+@gen_cluster(client=True, nthreads=[("127.0.0.1", 1)])
+async def test_prometheus_registration_retry(c, s, a, monkeypatch):
+    prometheus_client = pytest.importorskip("prometheus_client")
+    from tornado.simple_httpclient import HTTPStreamClosedError
+
+    from distributed.http.scheduler.prometheus.core import PrometheusHandler
+
+    registry = prometheus_client.CollectorRegistry(auto_describe=True)
+    generate_latest = prometheus_client.generate_latest
+    monkeypatch.setattr(prometheus_client, "REGISTRY", registry)
+    monkeypatch.setattr(
+        prometheus_client, "generate_latest", lambda: generate_latest(registry)
+    )
+    monkeypatch.setattr(PrometheusHandler, "_collectors", None)
+
+    with (
+        mock.patch.object(
+            registry, "register", side_effect=RuntimeError("test failure")
+        ),
+        pytest.raises(HTTPStreamClosedError),
+    ):
+        await fetch_metrics_sample_names(s.http_server.port, prefix="dask_scheduler_")
+
+    for _ in range(2):
+        scheduler_metrics = await fetch_metrics_sample_names(
+            s.http_server.port, prefix="dask_scheduler_"
+        )
+        assert "dask_scheduler_clients" in scheduler_metrics
+        semaphore_metrics = await fetch_metrics(s.http_server.port, "dask_semaphore_")
+        assert "dask_semaphore_max_leases" in semaphore_metrics
+        stealing_metrics = await fetch_metrics_sample_names(
+            s.http_server.port, prefix="dask_stealing_"
+        )
+        assert "dask_stealing_request_count_total" in stealing_metrics
+
+
+@gen_cluster(client=True, nthreads=[("127.0.0.1", 1)])
+async def test_prometheus_partial_registration_rollback(c, s, a, monkeypatch):
+    prometheus_client = pytest.importorskip("prometheus_client")
+    from tornado.simple_httpclient import HTTPStreamClosedError
+
+    from distributed.http.scheduler.prometheus.core import PrometheusHandler
+
+    registry = prometheus_client.CollectorRegistry(auto_describe=True)
+    generate_latest = prometheus_client.generate_latest
+    real_register = registry.register
+    calls = 0
+
+    def fail_on_second(collector):
+        nonlocal calls
+        calls += 1
+        if calls == 2:
+            raise RuntimeError("second collector failure")
+        return real_register(collector)
+
+    monkeypatch.setattr(prometheus_client, "REGISTRY", registry)
+    monkeypatch.setattr(
+        prometheus_client, "generate_latest", lambda: generate_latest(registry)
+    )
+    monkeypatch.setattr(PrometheusHandler, "_collectors", None)
+
+    with (
+        mock.patch.object(registry, "register", side_effect=fail_on_second),
+        pytest.raises(HTTPStreamClosedError),
+    ):
+        await fetch_metrics_sample_names(s.http_server.port, prefix="dask_scheduler_")
+
+    assert not registry._collector_to_names
+
+    for _ in range(2):
+        scheduler_metrics = await fetch_metrics_sample_names(
+            s.http_server.port, prefix="dask_scheduler_"
+        )
+        assert "dask_scheduler_clients" in scheduler_metrics
+        semaphore_metrics = await fetch_metrics(s.http_server.port, "dask_semaphore_")
+        assert "dask_semaphore_max_leases" in semaphore_metrics
+        stealing_metrics = await fetch_metrics_sample_names(
+            s.http_server.port, prefix="dask_stealing_"
+        )
+        assert "dask_stealing_request_count_total" in stealing_metrics
 
 
 @pytest.fixture
