@@ -395,6 +395,25 @@ async def test_set_resources(c, s, a):
     assert s.workers[a.address].resources == {"A": 3}
 
 
+@pytest.mark.parametrize("new_capacity", [1, 2, 3])
+@gen_cluster(client=True, nthreads=[("127.0.0.1", 2, {"resources": {"A": 2}})])
+async def test_set_resources_preserves_scheduler_reservations(c, s, a, new_capacity):
+    ws = s.workers[a.address]
+    lock = Lock()
+    async with lock:
+        future = c.submit(lock_inc, 1, lock=lock, resources={"A": 1})
+        while a.state.available_resources["A"] == 2:
+            await asyncio.sleep(0.01)
+
+        assert ws.used_resources == {"A": 1}
+        await a.set_resources(A=new_capacity, B=4)
+        assert ws.resources == {"A": new_capacity, "B": 4}
+        assert ws.used_resources == {"A": 1, "B": 0}
+
+    assert await future == 2
+    assert ws.used_resources == {"A": 0, "B": 0}
+
+
 @gen_cluster(
     client=True,
     nthreads=[
