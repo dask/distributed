@@ -8275,9 +8275,8 @@ class Scheduler(SchedulerState, ServerNode):
         ws = self.workers[worker]
         if resources:
             ws.resources.update(resources)
-        ws.used_resources = {}
         for resource, quantity in ws.resources.items():
-            ws.used_resources[resource] = 0
+            ws.used_resources.setdefault(resource, 0)
             dr = self.resources.get(resource, None)
             if dr is None:
                 self.resources[resource] = dr = {}
