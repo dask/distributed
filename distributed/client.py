@@ -1812,7 +1812,7 @@ class Client(SyncMethodMixin):
 
     def _handle_cancelled_keys(self, keys, reason=None, msg=None):
         for key in keys:
-            state = self.futures.get(key)
+            state = self.futures.pop(key, None)
             if state is not None:
                 state.cancel(reason=reason, msg=msg)
 
