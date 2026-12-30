@@ -70,6 +70,23 @@ def test_sync(client):
     assert future2.result() == 11
 
 
+@gen_cluster(
+    client=True,
+    nthreads=[("127.0.0.1", 1), ("127.0.0.1", 1, {"resources": {"A": 1}})],
+)
+async def test_queue_future_preserves_resources(c, s, a, b):
+    # The queue request can reach the scheduler before the task graph (#8860).
+    q = await Queue()
+    future = c.submit(inc, 1, resources={"A": 1})
+    await q.put(future)
+    del future
+
+    queued = await q.get()
+    assert await queued == 2
+    assert s.tasks[queued.key].resource_restrictions == {"A": 1}
+    assert queued.key in b.data
+
+
 @gen_cluster()
 async def test_hold_futures(s, a, b):
     async with Client(s.address, asynchronous=True) as c1:
