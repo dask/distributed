@@ -28,7 +28,7 @@ from distributed.diagnostics.plugin import NannyPlugin, WorkerPlugin
 from distributed.metrics import time
 from distributed.nanny import WorkerProcess
 from distributed.protocol.pickle import dumps
-from distributed.utils import TimeoutError, get_mp_context, parse_ports
+from distributed.utils import TimeoutError, get_mp_context, parse_ports, wait_for
 from distributed.utils_test import (
     BlockedInstantiateNanny,
     async_poll_for,
@@ -922,7 +922,7 @@ async def test_nanny_plugin_register_during_start_success(c, s, restart):
 
         register = asyncio.create_task(c.register_plugin(plugin))
         with pytest.raises(asyncio.TimeoutError):
-            await asyncio.wait_for(asyncio.shield(register), timeout=0.1)
+            await wait_for(asyncio.shield(register), timeout=0.1)
         n.wait_instantiate.set()
         assert await register
         await start
@@ -955,7 +955,7 @@ async def test_nanny_plugin_register_during_start_failure(c, s, restart):
 
     register = asyncio.create_task(c.register_plugin(plugin))
     with pytest.raises(asyncio.TimeoutError):
-        await asyncio.wait_for(asyncio.shield(register), timeout=0.1)
+        await wait_for(asyncio.shield(register), timeout=0.1)
     n.wait_instantiate.set()
     with pytest.raises(RuntimeError):
         await start
