@@ -2582,6 +2582,123 @@ def test_cancel_sync(c):
 
 
 @gen_cluster(client=True)
+async def test_cancel_resubmit_same_key(c, s, a, b):
+    # https://github.com/dask/distributed/issues/8215
+    for _ in range(3):
+        xp = c.persist(delayed(inc)(1, dask_key_name="x"))
+        async for f, res in as_completed(futures_of(xp), with_results=True):
+            assert await f == 2
+            assert res == 2
+            await f.cancel()
+            assert f.cancelled()
+
+    await async_poll_for(lambda: not s.tasks, timeout=5)
+
+    # Genuine dependent cancellation still propagates reason/msg and clears
+    # client state for reuse.
+    x = c.submit(inc, 1, key="x")
+    y = c.submit(inc, x, key="y")
+    assert await y == 3
+
+    await c.cancel([x], reason="stop", msg="custom msg")
+    await async_poll_for(lambda: y.cancelled() and not s.tasks, timeout=5)
+    with pytest.raises(FutureCancelledError, match="reason: stop") as exc_info:
+        await y
+    assert "custom msg" in str(exc_info.value)
+
+    y2 = c.submit(inc, 2, key="y")
+    assert await y2 == 3
+    assert y.cancelled()
+    s.validate_state()
+
+
+@gen_cluster()
+async def test_cancel_force_multi_client_resubmit(s, a, b):
+    async with (
+        Client(s.address, asynchronous=True, name="c1") as c1,
+        Client(s.address, asynchronous=True, name="c2") as c2,
+    ):
+        x1 = c1.submit(inc, 1, key="x")
+        x2 = c2.submit(inc, 1, key="x")
+        y2 = c2.submit(inc, x2, key="y")
+        await wait([x1, y2])
+
+        await c1.cancel([x1], force=True, reason="forced", msg="from c1")
+        x1_new = c1.submit(inc, 1, key="x")
+
+        assert await x1_new == 2
+        await async_poll_for(lambda: x2.cancelled() and y2.cancelled(), timeout=5)
+
+        for fut in (x2, y2):
+            with pytest.raises(
+                FutureCancelledError, match="reason: forced"
+            ) as exc_info:
+                await fut
+            assert "from c1" in str(exc_info.value)
+
+        x2_new = c2.submit(inc, 1, key="x")
+        assert await x2_new == 2
+        assert x2.cancelled()
+        s.validate_state()
+
+
+@gen_cluster(client=True)
+async def test_cancel_overlapping_dependents(c, s, a, b):
+    x = c.submit(inc, 1, key="x")
+    y = c.submit(inc, x, key="y")
+    z = c.submit(inc, y, key="z")
+    await wait([x, y, z])
+    assert await z == 4
+
+    cancelled_msgs = []
+    orig_handler = c._stream_handlers["cancelled-keys"]
+
+    def record_cancelled(*, keys, reason=None, msg=None):
+        cancelled_msgs.append((list(keys), reason, msg))
+        return orig_handler(keys=keys, reason=reason, msg=msg)
+
+    with mock.patch.dict(c._stream_handlers, {"cancelled-keys": record_cancelled}):
+        await c.cancel([x, y], reason="overlap", msg="overlapping cancel")
+        await async_poll_for(lambda: z.cancelled() and not s.tasks, timeout=5)
+
+        assert x.cancelled()
+        assert y.cancelled()
+        assert cancelled_msgs == [(["z"], "overlap", "overlapping cancel")]
+
+        with pytest.raises(FutureCancelledError, match="reason: overlap") as exc_info:
+            await z
+        assert "overlapping cancel" in str(exc_info.value)
+        s.validate_state()
+
+        # Reusing all three keys after cleanup and immediately after another
+        # overlapping cancel succeeds without stale cancellation.
+        x2 = c.submit(inc, 1, key="x")
+        y2 = c.submit(inc, x2, key="y")
+        z2 = c.submit(inc, y2, key="z")
+        await wait([x2, y2, z2])
+        assert await z2 == 4
+
+        await c.cancel([x2, y2], reason="overlap-reuse", msg="immediate reuse")
+        x3 = c.submit(inc, 1, key="x")
+        y3 = c.submit(inc, x3, key="y")
+
+        assert await y3 == 3
+        await async_poll_for(lambda: z2.cancelled(), timeout=5)
+        assert cancelled_msgs == [
+            (["z"], "overlap", "overlapping cancel"),
+            (["z"], "overlap-reuse", "immediate reuse"),
+        ]
+        assert x2.cancelled()
+        assert y2.cancelled()
+        with pytest.raises(
+            FutureCancelledError, match="reason: overlap-reuse"
+        ) as exc_info:
+            await z2
+        assert "immediate reuse" in str(exc_info.value)
+        s.validate_state()
+
+
+@gen_cluster(client=True)
 async def test_future_type(c, s, a, b):
     x = c.submit(inc, 1)
     await wait([x])

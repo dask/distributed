@@ -5769,39 +5769,48 @@ class Scheduler(SchedulerState, ServerNode):
         if not cs:
             return
 
-        cancelled_keys = []
-        clients = []
-        for key in keys:
-            ts = self.tasks.get(key)
-            if not ts:
-                continue
+        requested_keys = set(keys)
+        seen: set[Key] = set()
+        clients_to_release: defaultdict[str, list[Key]] = defaultdict(list)
+        clients_to_notify: defaultdict[str, list[Key]] = defaultdict(list)
 
-            if force or ts.who_wants == {cs}:  # no one else wants this key
-                if ts.dependents:
-                    self.stimulus_cancel(
-                        [dts.key for dts in ts.dependents],
-                        client,
-                        force=force,
-                        reason=reason,
-                        msg=msg,
-                    )
-                logger.info("Scheduler cancels key %s.  Force=%s", key, force)
-                cancelled_keys.append(key)
-            clients.extend(list(ts.who_wants or ()) if force else [cs])
-        for cs in clients:
+        def collect(keys_to_cancel: Collection[Key]) -> None:
+            for key in keys_to_cancel:
+                if key in seen:
+                    continue
+                seen.add(key)
+                ts = self.tasks.get(key)
+                if not ts:
+                    continue
+
+                if force or ts.who_wants == {cs}:  # no one else wants this key
+                    if ts.dependents:
+                        collect([dts.key for dts in ts.dependents])
+                    logger.info("Scheduler cancels key %s.  Force=%s", key, force)
+                    for wcs in ts.who_wants or ():
+                        clients_to_release[wcs.client_key].append(key)
+                        if wcs.client_key != client or key not in requested_keys:
+                            clients_to_notify[wcs.client_key].append(key)
+
+        collect(keys)
+
+        stimulus_id = f"cancel-key-{time()}"
+        for client_key, release_keys in clients_to_release.items():
             self.client_releases_keys(
-                keys=cancelled_keys,
-                client=cs.client_key,
-                stimulus_id=f"cancel-key-{time()}",
+                keys=release_keys,
+                client=client_key,
+                stimulus_id=stimulus_id,
             )
-        self.report(
-            {
-                "op": "cancelled-keys",
-                "keys": cancelled_keys,
-                "reason": reason,
-                "msg": msg,
-            }
-        )
+        for client_key, notify_keys in clients_to_notify.items():
+            self.report(
+                {
+                    "op": "cancelled-keys",
+                    "keys": notify_keys,
+                    "reason": reason,
+                    "msg": msg,
+                },
+                client=client_key,
+            )
 
     def client_desires_keys(self, keys: Collection[Key], client: str) -> None:
         cs = self.clients.get(client)
