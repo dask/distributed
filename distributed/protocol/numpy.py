@@ -72,12 +72,14 @@ def serialize_numpy_ndarray(x, context=None):
     else:
         dt = (0, x.dtype.str)
 
+    # A contiguous copy of a read-only view may be writeable.
+    writeable = x.flags.writeable
+
     # Only serialize broadcastable data for arrays with zero strided axes
     broadcast_to = None
     if 0 in x.strides:
         broadcast_to = x.shape
         strides = x.strides
-        writeable = x.flags.writeable
         x = x[tuple(slice(None) if s != 0 else slice(1) for s in strides)]
         if not x.flags.c_contiguous and not x.flags.f_contiguous:
             # Broadcasting can only be done with contiguous arrays
@@ -114,7 +116,7 @@ def serialize_numpy_ndarray(x, context=None):
         "dtype": dt,
         "shape": x.shape,
         "strides": strides,
-        "writeable": [x.flags.writeable],
+        "writeable": [writeable],
     }
 
     if broadcast_to is not None:

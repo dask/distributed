@@ -103,8 +103,9 @@ def test_dumps_serialize_numpy(x):
 
 
 @pytest.mark.parametrize("writeable", [True, False])
-def test_dumps_numpy_writable(writeable):
-    a1 = np.arange(1000)
+@pytest.mark.parametrize("step", [1, 2, -1])
+def test_dumps_numpy_writable(writeable, step):
+    a1 = np.arange(1000)[::step]
     a1.flags.writeable = writeable
     fs = dumps([to_serialize(a1)])
     # Make all frames read-only
