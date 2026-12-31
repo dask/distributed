@@ -2643,6 +2643,62 @@ async def test_cancel_force_multi_client_resubmit(s, a, b):
 
 
 @gen_cluster(client=True)
+async def test_cancel_overlapping_dependents(c, s, a, b):
+    x = c.submit(inc, 1, key="x")
+    y = c.submit(inc, x, key="y")
+    z = c.submit(inc, y, key="z")
+    await wait([x, y, z])
+    assert await z == 4
+
+    cancelled_msgs = []
+    orig_handler = c._stream_handlers["cancelled-keys"]
+
+    def record_cancelled(*, keys, reason=None, msg=None):
+        cancelled_msgs.append((list(keys), reason, msg))
+        return orig_handler(keys=keys, reason=reason, msg=msg)
+
+    with mock.patch.dict(c._stream_handlers, {"cancelled-keys": record_cancelled}):
+        await c.cancel([x, y], reason="overlap", msg="overlapping cancel")
+        await async_poll_for(lambda: z.cancelled() and not s.tasks, timeout=5)
+
+        assert x.cancelled()
+        assert y.cancelled()
+        assert cancelled_msgs == [(["z"], "overlap", "overlapping cancel")]
+
+        with pytest.raises(FutureCancelledError, match="reason: overlap") as exc_info:
+            await z
+        assert "overlapping cancel" in str(exc_info.value)
+        s.validate_state()
+
+        # Reusing all three keys after cleanup and immediately after another
+        # overlapping cancel succeeds without stale cancellation.
+        x2 = c.submit(inc, 1, key="x")
+        y2 = c.submit(inc, x2, key="y")
+        z2 = c.submit(inc, y2, key="z")
+        await wait([x2, y2, z2])
+        assert await z2 == 4
+
+        await c.cancel([x2, y2], reason="overlap-reuse", msg="immediate reuse")
+        x3 = c.submit(inc, 1, key="x")
+        y3 = c.submit(inc, x3, key="y")
+
+        assert await y3 == 3
+        await async_poll_for(lambda: z2.cancelled(), timeout=5)
+        assert cancelled_msgs == [
+            (["z"], "overlap", "overlapping cancel"),
+            (["z"], "overlap-reuse", "immediate reuse"),
+        ]
+        assert x2.cancelled()
+        assert y2.cancelled()
+        with pytest.raises(
+            FutureCancelledError, match="reason: overlap-reuse"
+        ) as exc_info:
+            await z2
+        assert "immediate reuse" in str(exc_info.value)
+        s.validate_state()
+
+
+@gen_cluster(client=True)
 async def test_future_type(c, s, a, b):
     x = c.submit(inc, 1)
     await wait([x])
