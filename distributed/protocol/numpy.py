@@ -178,6 +178,9 @@ def serialize_numpy_maskedarray(x, context=None):
     data_header, frames = serialize_numpy_ndarray(x.data)
     header = {"data-header": data_header, "nframes": len(frames)}
 
+    if x.hardmask:
+        header["hard-mask"] = True
+
     # Serialize mask if present
     if x.mask is not np.ma.nomask:
         mask_header, mask_frames = serialize_numpy_ndarray(x.mask)
@@ -216,4 +219,6 @@ def deserialize_numpy_maskedarray(header, frames):
     if pickled_fv:
         fill_value = pickle.loads(fill_value)
 
-    return np.ma.masked_array(data, mask=mask, fill_value=fill_value)
+    return np.ma.masked_array(
+        data, mask=mask, fill_value=fill_value, hard_mask=header.get("hard-mask", False)
+    )

@@ -139,6 +139,17 @@ def test_serialize_numpy_ma_masked_array(x):
     np.testing.assert_equal(x.fill_value, y.fill_value)
 
 
+@pytest.mark.parametrize("hard_mask", [False, True])
+def test_serialize_numpy_masked_array_assignment(hard_mask):
+    x = np.ma.masked_array([1, 2], mask=[True, False], hard_mask=hard_mask)
+    (y,) = loads(dumps([to_serialize(x)]))
+
+    y[:] = 3
+    assert y.hardmask == hard_mask
+    np.testing.assert_equal(y.mask, [hard_mask, False])
+    np.testing.assert_equal(y.data, [1 if hard_mask else 3, 3])
+
+
 def test_serialize_numpy_ma_masked():
     (y,) = loads(dumps([to_serialize(np.ma.masked)]))
     assert y is np.ma.masked
