@@ -736,6 +736,106 @@ async def test_gather_errors(c, s, a, b):
     await a.close()
 
 
+@gen_cluster(client=True, nthreads=[("", 1), ("", 1)])
+async def test_streaming_gather(c, s, a, b):
+    # A finished result must be fetched (and released) as soon as its future
+    # completes, rather than being lost and recomputed when its worker exits
+    # while other tasks are still running.
+    async with Client(s.address, asynchronous=True, streaming_gather=True) as sc:
+        assert sc.streaming_gather
+
+        event = Event()
+        fast = sc.submit(
+            slowinc, 1, delay=0.5, workers=[a.address], pure=False, key="stream-fast"
+        )
+        slow = sc.submit(
+            block_on_event, event, workers=[b.address], pure=False, key="stream-slow"
+        )
+
+        gather_task = asyncio.ensure_future(sc.gather([fast, slow]))
+
+        # While slow is still blocked, the streaming gather fetches fast and
+        # releases it from distributed memory.
+        await async_poll_for(lambda: fast.key in sc._gather_cache, timeout=5)
+        await async_poll_for(lambda: fast.key not in s.tasks, timeout=5)
+        assert not gather_task.done()
+
+        await event.set()
+        assert await gather_task == [2, None]
+        assert fast.key not in s.tasks
+
+        # The worker that held fast exits; the result is served from the
+        # client-side cache instead of being recomputed or lost.
+        await a.close()
+        assert await sc.gather([fast]) == [2]
+        assert fast.key not in s.tasks
+
+
+@gen_cluster(client=True)
+async def test_streaming_gather_errors(c, s, a, b):
+    async with Client(s.address, asynchronous=True, streaming_gather=True) as sc:
+        x = sc.submit(div, 2, 1)
+        y = sc.submit(div, 1, 0)
+
+        with pytest.raises(ZeroDivisionError):
+            await sc.gather([x, y])
+
+        [xx] = await sc.gather([x, y], errors="skip")
+        assert xx == 2
+
+        z = sc.submit(div, 1, 0)
+        assert await sc.gather([z], errors="skip") == []
+
+
+@gen_cluster(client=True, nthreads=[("", 1)], config=NO_AMM)
+async def test_streaming_gather_worker_dies_during_fetch(c, s, a):
+    # If the worker holding a finished result dies while the streaming
+    # gather is fetching it, the key is rescheduled and recomputed on
+    # another worker instead of the gather failing.
+    async with (
+        BlockedGetData(s.address) as b,
+        Client(s.address, asynchronous=True, streaming_gather=True) as sc,
+    ):
+        # Occupy the surviving worker so x is placed on b, but leave x
+        # unrestricted so it can be recomputed on a after b dies.
+        event = Event()
+        sc.submit(block_on_event, event, workers=[a.address], pure=False)
+        x = sc.submit(inc, 1, pure=False, key="stream-fetch-fail")
+        gather_task = asyncio.ensure_future(sc.gather([x]))
+        await b.in_get_data.wait()
+
+        await b.close()
+        await event.set()
+        assert await gather_task == [2]
+
+        await async_poll_for(lambda: x.key not in s.tasks, timeout=5)
+
+
+@gen_cluster(client=True)
+async def test_streaming_gather_concurrent(c, s, a, b):
+    # A second streaming gather attaching to an in-flight gather fetch:
+    # block the gather semaphore so the first gather stays leader, then let
+    # the second gather attach to it before releasing the semaphore.
+    async with Client(s.address, asynchronous=True, streaming_gather=True) as sc:
+        x = sc.submit(inc, 1, pure=False)
+        y = sc.submit(inc, 10, pure=False)
+        await wait([x, y])
+
+        sc._gather_semaphore = asyncio.Semaphore(0)
+        try:
+            t1 = asyncio.ensure_future(sc.gather([x]))
+            await async_poll_for(lambda: sc._gather_keys == {x.key})
+            t2 = asyncio.ensure_future(sc.gather([y]))
+            await async_poll_for(
+                lambda: sc._gather_keys is not None and y.key in sc._gather_keys
+            )
+        finally:
+            sc._gather_semaphore.release()
+
+        assert await t1 == [2]
+        assert await t2 == [11]
+
+
 @gen_cluster(client=True)
 async def test_wait(c, s, a, b):
     x = c.submit(inc, 1)
@@ -6087,6 +6187,25 @@ async def test_direct_async(s, a, b):
     with dask.config.set({"distributed.client.direct-to-workers": False}):
         async with Client(s.address, asynchronous=True) as c:
             assert not c.direct_to_workers
+
+
+@gen_cluster()
+async def test_streaming_gather_option(s, a, b):
+    # Keyword option
+    async with Client(s.address, asynchronous=True, streaming_gather=True) as c:
+        assert c.streaming_gather
+
+    async with Client(s.address, asynchronous=True, streaming_gather=False) as c:
+        assert not c.streaming_gather
+
+    # Config option
+    with dask.config.set({"distributed.client.streaming-gather": True}):
+        async with Client(s.address, asynchronous=True) as c:
+            assert c.streaming_gather
+
+    with dask.config.set({"distributed.client.streaming-gather": False}):
+        async with Client(s.address, asynchronous=True) as c:
+            assert not c.streaming_gather
 
 
 def test_direct_sync(c):
