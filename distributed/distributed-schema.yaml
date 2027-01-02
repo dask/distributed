@@ -683,6 +683,19 @@ properties:
             description:
               Whether to connect directly to workers for gather / scatter.
 
+          streaming-gather:
+            type: [boolean, 'null']
+            description:
+              Whether gather should fetch each result as soon as its future
+              finishes, rather than waiting for all futures to finish before
+              gathering any result. This protects already-computed results
+              from being lost (and recomputed) when a worker exits, e.g. at
+              a job walltime limit, while other tasks are still running.
+              Fetched keys are released from distributed memory and held by
+              the client instead, so repeated gathers are served from the
+              client; a gathered future can no longer be used as an input
+              to a new task unless its value is first re-scattered.
+
           heartbeat:
             type: string
             description:

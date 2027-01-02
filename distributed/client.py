@@ -1021,6 +1021,14 @@ class Client(SyncMethodMixin):
     direct_to_workers: bool (optional)
         Whether or not to connect directly to the workers, or to ask
         the scheduler to serve as intermediary.
+    streaming_gather: bool (optional)
+        Whether to fetch each result as soon as its future finishes instead
+        of waiting for all futures to finish before gathering any result.
+        This prevents losing already-computed results when a worker exits
+        (e.g. at a job walltime limit) while other tasks are still running.
+        Fetched keys are released from distributed memory and held by the
+        client instead, so a gathered future can no longer be used as an
+        input to a new task unless its value is first re-scattered.
     connection_limit : int
         The number of open comms to maintain at once in the connection pool
 
@@ -1087,6 +1095,7 @@ class Client(SyncMethodMixin):
         deserializers=None,
         extensions=DEFAULT_EXTENSIONS,
         direct_to_workers=None,
+        streaming_gather=None,
         connection_limit=512,
         **kwargs,
     ):
@@ -1099,6 +1108,10 @@ class Client(SyncMethodMixin):
 
         self.futures = {}
         self.refcount = defaultdict(int)
+        # Results fetched by streaming gathers, whose keys are released from
+        # distributed memory. Repeated gathers are served from this cache;
+        # entries are evicted when the last Future for a key is released.
+        self._gather_cache: dict[Key, Any] = {}
         self._handle_report_task = None
         if name is None:
             name = dask.config.get("client-name", None)
@@ -1129,6 +1142,9 @@ class Client(SyncMethodMixin):
         if direct_to_workers is None:
             direct_to_workers = dask.config.get("distributed.client.direct-to-workers")
         self.direct_to_workers = direct_to_workers
+        if streaming_gather is None:
+            streaming_gather = dask.config.get("distributed.client.streaming-gather")
+        self.streaming_gather = bool(streaming_gather)
         self._previous_as_current = None
 
         # Communication
@@ -1725,6 +1741,7 @@ class Client(SyncMethodMixin):
     def _release_key(self, key):
         """Release key from distributed memory"""
         logger.debug("Release key %s", key)
+        self._gather_cache.pop(key, None)
         st = self.futures.pop(key, None)
         if st is not None:
             st.cancel()
@@ -1812,6 +1829,7 @@ class Client(SyncMethodMixin):
 
     def _handle_cancelled_keys(self, keys, reason=None, msg=None):
         for key in keys:
+            self._gather_cache.pop(key, None)
             state = self.futures.get(key)
             if state is not None:
                 state.cancel(reason=reason, msg=msg)
@@ -1834,6 +1852,7 @@ class Client(SyncMethodMixin):
                 msg="Scheduler has restarted. Please re-run your work.",
             )
         self.futures.clear()
+        self._gather_cache.clear()
         self.generation += 1
         with self._refcount_lock:
             self.refcount.clear()
@@ -2367,6 +2386,16 @@ class Client(SyncMethodMixin):
                 if w.scheduler.address == self.scheduler.address:
                     direct = True
 
+        if getattr(self, "streaming_gather", False):
+            return await self._gather_streaming(
+                unpacked=unpacked,
+                future_set=future_set,
+                keys=keys,
+                errors=errors,
+                direct=direct,
+                local_worker=local_worker,
+            )
+
         async def wait(k):
             """Want to stop the All(...) early if we find an error"""
             try:
@@ -2408,26 +2437,10 @@ class Client(SyncMethodMixin):
 
             keys = [k for k in keys if k not in bad_keys and k not in data]
 
-            if local_worker:  # look inside local worker
-                data.update(
-                    {k: local_worker.data[k] for k in keys if k in local_worker.data}
-                )
-                keys = [k for k in keys if k not in data]
-
-            # We now do an actual remote communication with workers or scheduler
-            if self._gather_future:  # attach onto another pending gather request
-                self._gather_keys |= set(keys)
-                response = await self._gather_future
-            else:  # no one waiting, go ahead
-                self._gather_keys = set(keys)
-                future = asyncio.ensure_future(
-                    self._gather_remote(direct, local_worker)
-                )
-                if self._gather_keys is None:
-                    self._gather_future = None
-                else:
-                    self._gather_future = future
-                response = await future
+            response, local_data = await self._gather_subset(
+                keys, direct=direct, local_worker=local_worker
+            )
+            data.update(local_data)
 
             if response["status"] == "error":
                 log = logger.warning if errors == "raise" else logger.debug
@@ -2450,6 +2463,138 @@ class Client(SyncMethodMixin):
             unpacked = [f for f in unpacked if f not in bad_data]
 
         data.update(response["data"])
+        result = pack_data(unpacked, merge(data, bad_data))
+        return result
+
+    async def _gather_subset(self, keys, direct=None, local_worker=None):
+        """Fetch a subset of keys, attaching to an in-flight gather if any.
+
+        Returns ``(response, local_data)`` where ``local_data`` holds any
+        requested keys found in the local worker without a remote fetch.
+        """
+        data = {}
+        if local_worker:  # look inside local worker
+            data.update(
+                {k: local_worker.data[k] for k in keys if k in local_worker.data}
+            )
+            keys = [k for k in keys if k not in data]
+        if not keys:
+            return {"status": "OK", "data": {}}, data
+
+        # We now do an actual remote communication with workers or scheduler
+        if self._gather_future:  # attach onto another pending gather request
+            self._gather_keys |= set(keys)
+            response = await self._gather_future
+        else:  # no one waiting, go ahead
+            self._gather_keys = set(keys)
+            future = asyncio.ensure_future(self._gather_remote(direct, local_worker))
+            self._gather_future = future
+            response = await future
+        return response, data
+
+    async def _gather_streaming(
+        self, unpacked, future_set, keys, errors, direct, local_worker
+    ):
+        """Gather results incrementally as each future finishes.
+
+        Unlike `_gather`, which waits for every future to finish before
+        fetching any result, this fetches each finished subset immediately
+        and keeps it locally. A result fetched this way can no longer be
+        lost if its worker exits before the remaining tasks finish. Fetched
+        keys are released from distributed memory (as with an explicit
+        `Future.cancel()` after fetching) so the scheduler does not
+        recompute them in the background; repeated gathers of the same keys
+        are served from the client-side cache instead.
+        """
+        from distributed.actor import Actor
+
+        by_key = {f.key: f for f in future_set}
+        pending = list(dict.fromkeys(keys))
+        data: dict = {
+            k: self._gather_cache[k]
+            for k in pending
+            if k in self._gather_cache
+            and k in self.futures
+            and by_key[k].status not in ("error", "cancelled")
+        }
+        bad_data: dict = {}
+
+        def reschedule(keys_to_reschedule):
+            for key in keys_to_reschedule:
+                self._send_to_scheduler({"op": "report-key", "key": key})
+            for key in keys_to_reschedule:
+                st = self.futures.get(key)
+                if st is not None:
+                    st.reset()
+
+        while pending:
+            pending = [k for k in pending if k not in data and k not in bad_data]
+            if not pending:
+                break
+
+            bad_keys = set()
+            for key in pending:
+                future = by_key[key]
+                if key not in self.futures or future.status in ("error", "cancelled"):
+                    if errors == "raise":
+                        st = future._state
+                        if st.exception is None:  # pragma: no cover
+                            raise RuntimeError(f"Future {key!r} is no longer available")
+                        raise st.exception.with_traceback(st.traceback)
+                    if errors == "skip":
+                        bad_keys.add(key)
+                        bad_data[key] = None
+                    else:  # pragma: no cover
+                        raise ValueError(f"Bad value, `errors={errors}`")
+            pending = [k for k in pending if k not in bad_keys]
+            if not pending:
+                break
+
+            finished = [k for k in pending if by_key[k].status == "finished"]
+            if finished:
+                response, local_data = await self._gather_subset(
+                    finished, direct=direct, local_worker=local_worker
+                )
+                data.update(local_data)
+                if response["status"] == "error":
+                    # E.g. the holding worker exited while we were fetching.
+                    # Ask the scheduler to recompute the failed keys and wait
+                    # for them again on the next iteration.
+                    log = logger.warning if errors == "raise" else logger.debug
+                    log(
+                        "Couldn't gather %s keys, rescheduling %s",
+                        len(response["keys"]),
+                        response["keys"],
+                    )
+                    reschedule(response["keys"])
+                else:
+                    data.update(response["data"])
+                # We hold a local copy of fetched keys now; cache them and
+                # release the distributed copies so the scheduler won't
+                # recompute them if their worker exits before the remaining
+                # tasks finish. The local FutureState is deliberately left
+                # untouched. Never release actor keys: that would delete
+                # the actor.
+                fetched = [
+                    k for k in finished if k in data and not isinstance(data[k], Actor)
+                ]
+                for k in fetched:
+                    self._gather_cache[k] = data[k]
+                if fetched:
+                    self._send_to_scheduler(
+                        {
+                            "op": "client-releases-keys",
+                            "keys": fetched,
+                            "client": self.id,
+                        }
+                    )
+                continue
+
+            await distributed.utils.Any([self.futures[k].wait() for k in pending])
+
+        if bad_data and errors == "skip" and isinstance(unpacked, list):
+            unpacked = [f for f in unpacked if f not in bad_data]
+
         result = pack_data(unpacked, merge(data, bad_data))
         return result
 
